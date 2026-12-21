@@ -198,6 +198,14 @@ function buildHeaders(
     headers.set("Authorization", `Bearer ${bearer}`);
   }
 
+  // One `opencode serve` can host many projects: OpenCode resolves the working directory per request
+  // from this header. Without it every task would run in the server's start directory.
+  // An explicit header from the profile still wins (set below).
+  const projectRoot = "projectRoot" in input ? input.projectRoot : undefined;
+  if (typeof projectRoot === "string" && projectRoot.trim()) {
+    headers.set("x-opencode-directory", projectRoot);
+  }
+
   const mergedHeaders = mergeHeaderMaps(input);
   for (const [key, value] of Object.entries(mergedHeaders)) {
     headers.set(key, value);

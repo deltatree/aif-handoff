@@ -105,6 +105,8 @@ const envSchema = z.object({
   AIF_DEFAULT_PROVIDER_ID: z.string().default("anthropic"),
   PORT: z.coerce.number().default(3009),
   POLL_INTERVAL_MS: z.coerce.number().default(30000),
+  AIF_PROJECT_PREPARE_COMMAND: z.string().optional(),
+  AIF_PROJECT_PREPARE_TIMEOUT_MS: z.coerce.number().default(180 * 1000),
   AGENT_STAGE_STALE_TIMEOUT_MS: z.coerce.number().default(90 * 60 * 1000),
   AGENT_STAGE_STALE_MAX_RETRY: z.coerce.number().default(3),
   AGENT_STAGE_RUN_TIMEOUT_MS: z.coerce.number().default(60 * 60 * 1000),

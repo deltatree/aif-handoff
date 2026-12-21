@@ -57,6 +57,7 @@ import {
   projectUsesSharedBranchIsolation,
 } from "./gitBranch.js";
 import { flushActivityQueue } from "./hooks.js";
+import { prepareProject } from "./projectPrepare.js";
 import {
   notifyTaskBroadcast,
   notifyProjectBroadcast,
@@ -585,6 +586,8 @@ async function processOneTask(task: TaskRow, stage: StatusTransition): Promise<b
     );
     return false;
   }
+
+  runProjectPrepare(task, stage.label, task.worktreePath ?? project.rootPath);
 
   if (_runtimeRegistry) {
     const initResult = initProject({
@@ -1573,4 +1576,43 @@ export function pollAndProcess(): Promise<void> {
   });
   activePollPromise = cyclePromise;
   return cyclePromise;
+}
+
+/**
+ * AIF_PROJECT_PREPARE_COMMAND: best-effort preparation before every stage (e.g. keep the shared
+ * agent methodology current). Runs before ai-factory init so the methodology owns AGENTS.md.
+ * Failures never block the stage; they are logged and written to the task activity log.
+ */
+function runProjectPrepare(task: TaskRow, stageLabel: string, projectRoot: string): void {
+  const result = prepareProject(projectRoot, {
+    command: env.AIF_PROJECT_PREPARE_COMMAND,
+    timeoutMs: env.AIF_PROJECT_PREPARE_TIMEOUT_MS,
+  });
+  if (result.status === "skipped") return;
+  const at = new Date().toISOString();
+  if (result.status === "ok") {
+    log.info(
+      { taskId: task.id, stage: stageLabel, projectRoot, durationMs: result.durationMs },
+      "Project prepare ok",
+    );
+    appendTaskActivityLog(
+      task.id,
+      `[${at}] Project prepare ok before ${stageLabel} (${result.durationMs}ms)`,
+    );
+    return;
+  }
+  log.warn(
+    {
+      taskId: task.id,
+      stage: stageLabel,
+      projectRoot,
+      durationMs: result.durationMs,
+      error: result.error,
+    },
+    "Project prepare failed; continuing with the existing project state",
+  );
+  appendTaskActivityLog(
+    task.id,
+    `[${at}] Project prepare FAILED before ${stageLabel}; continuing with the existing state: ${result.error}`,
+  );
 }

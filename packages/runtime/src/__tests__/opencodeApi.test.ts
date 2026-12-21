@@ -302,6 +302,50 @@ describe("OpenCode API transport", () => {
     expect(result.sessionId).toBe("session-new");
   });
 
+  it("sends the task project root as x-opencode-directory on every request", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ id: "session-1", title: "t", time: { created: 1, updated: 1 } }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          info: { id: "m", role: "assistant", time: 2 },
+          parts: [{ type: "text", text: "ok" }],
+        }),
+      );
+
+    await runOpenCodeApi(createRunInput({ projectRoot: "/projects/shop-list" }));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const call of fetchMock.mock.calls) {
+      const headers = new Headers((call[1] as RequestInit).headers);
+      expect(headers.get("x-opencode-directory")).toBe("/projects/shop-list");
+    }
+  });
+
+  it("keeps an explicit x-opencode-directory header from the profile", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ id: "session-1", title: "t", time: { created: 1, updated: 1 } }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          info: { id: "m", role: "assistant", time: 2 },
+          parts: [{ type: "text", text: "ok" }],
+        }),
+      );
+
+    await runOpenCodeApi(
+      createRunInput({
+        projectRoot: "/projects/a",
+        headers: { "x-opencode-directory": "/override" },
+      }),
+    );
+
+    const headers = new Headers((fetchMock.mock.calls[0]?.[1] as RequestInit).headers);
+    expect(headers.get("x-opencode-directory")).toBe("/override");
+  });
+
   it("adds basic auth header when server password is configured", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ healthy: true, version: "0.1.0" }));
 
