@@ -239,6 +239,16 @@ function parseModelSelection(input: RuntimeRunInput): { providerID?: string; mod
   };
 }
 
+function readAssistantError(info: unknown): string | null {
+  const error = asRecord(asRecord(info).error);
+  if (Object.keys(error).length === 0) return null;
+  const data = asRecord(error.data);
+  const name = readString(error.name) ?? "OpenCodeError";
+  const message =
+    readString(data.message) ?? readString(error.message) ?? "assistant message failed";
+  return `${name}: ${message}`;
+}
+
 function extractTextFromParts(parts: unknown[]): string {
   const texts: string[] = [];
   for (const part of parts) {
@@ -464,6 +474,13 @@ export async function runOpenCodeApi(
     logger,
     logMessage: "Posting OpenCode session message",
   });
+
+  // OpenCode answers 200 even when the model run failed; the failure sits in
+  // info.error. Treating that as success advances the task with no work done.
+  const messageError = readAssistantError(messagePayload.info);
+  if (messageError) {
+    throw classifyOpenCodeRuntimeError(new Error(messageError));
+  }
 
   const parts = Array.isArray(messagePayload.parts) ? messagePayload.parts : [];
   const outputText = extractTextFromParts(parts);

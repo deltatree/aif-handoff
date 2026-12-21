@@ -113,6 +113,31 @@ describe("OpenCode API transport", () => {
     expect(events).toHaveLength(1);
   });
 
+  it("fails the run when the assistant message carries an error", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: "session-1",
+          title: "title",
+          time: { created: 1710000000, updated: 1710000001 },
+          version: { providerID: "anthropic", modelID: "claude-sonnet-4" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          info: {
+            id: "message-1",
+            role: "assistant",
+            time: 1710000002,
+            error: { name: "UnknownError", data: { message: "Tool arguments were not valid" } },
+          },
+          parts: [{ type: "text", text: "partial work" }],
+        }),
+      );
+
+    await expect(runOpenCodeApi(createRunInput())).rejects.toThrow(/Tool arguments were not valid/);
+  });
+
   it("passes provider-advertised reasoning effort in the session message", async () => {
     fetchMock
       .mockResolvedValueOnce(
