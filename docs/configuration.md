@@ -155,16 +155,17 @@ Participants Mode adds local accounts, RBAC, credentialed CORS, session-bound CS
 authenticated WebSockets, and explicit task ownership. It is off by default, so an
 upgrade preserves anonymous API/UI behavior and treats existing tasks as AI-owned.
 
-| Variable                                 | Default                   | Rules                                                                              |
-| ---------------------------------------- | ------------------------- | ---------------------------------------------------------------------------------- |
-| `PARTICIPANTS_MODE_ENABLED`              | `false`                   | Enables the complete participant/auth/ownership policy                             |
-| `PARTICIPANT_ALLOWED_ORIGINS`            | `http://localhost:5180`   | Comma-separated exact origins; paths, wildcards, and trailing slashes are rejected |
-| `PARTICIPANT_SESSION_TTL_SECONDS`        | `604800` (7 days)         | Integer from 300 seconds through 365 days                                          |
-| `PARTICIPANT_SESSION_COOKIE_NAME`        | `aif_participant_session` | Letters, digits, `_`, and `-` only                                                 |
-| `PARTICIPANT_SESSION_COOKIE_SECURE`      | `false`                   | Force `Secure`; production and direct HTTPS requests enable it automatically       |
-| `PARTICIPANT_LOGIN_RATE_LIMIT_WINDOW_MS` | `60000`                   | Login-attempt window, minimum 1000 ms                                              |
-| `PARTICIPANT_LOGIN_RATE_LIMIT_MAX`       | `10`                      | Attempts per client/window, from 1 through 1000                                    |
-| `MCP_AUTH_TOKEN`                         | _(required for HTTP MCP)_ | Required whenever `MCP_TRANSPORT=http`, independently of Participants Mode         |
+| Variable                                 | Default                   | Rules                                                                                      |
+| ---------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------ |
+| `PARTICIPANTS_MODE_ENABLED`              | `false`                   | Enables the complete participant/auth/ownership policy                                     |
+| `PARTICIPANT_ALLOWED_ORIGINS`            | `http://localhost:5180`   | Comma-separated exact origins; paths, wildcards, and trailing slashes are rejected         |
+| `PARTICIPANT_SESSION_TTL_SECONDS`        | `604800` (7 days)         | Integer from 300 seconds through 365 days                                                  |
+| `PARTICIPANT_SESSION_COOKIE_NAME`        | `aif_participant_session` | Letters, digits, `_`, and `-` only                                                         |
+| `PARTICIPANT_SESSION_COOKIE_SECURE`      | `false`                   | Force `Secure`; production and direct HTTPS requests enable it automatically               |
+| `PARTICIPANT_SESSION_COOKIE_ALLOW_HTTP`  | `false`                   | Home network over plain http only: production stops forcing `Secure` (https still sets it) |
+| `PARTICIPANT_LOGIN_RATE_LIMIT_WINDOW_MS` | `60000`                   | Login-attempt window, minimum 1000 ms                                                      |
+| `PARTICIPANT_LOGIN_RATE_LIMIT_MAX`       | `10`                      | Attempts per client/window, from 1 through 1000                                            |
+| `MCP_AUTH_TOKEN`                         | _(required for HTTP MCP)_ | Required whenever `MCP_TRANSPORT=http`, independently of Participants Mode                 |
 
 Browser sessions use an opaque `HttpOnly`, `SameSite=Strict` cookie. Only a SHA-256 token
 digest is persisted; the CSRF value is derived per session and returned by

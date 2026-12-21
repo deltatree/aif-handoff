@@ -129,6 +129,8 @@ const envSchema = z.object({
     .regex(/^[A-Za-z0-9_-]+$/)
     .default("aif_participant_session"),
   PARTICIPANT_SESSION_COOKIE_SECURE: booleanEnvSchema.default(false),
+  // Home-network installs reached over plain http: production no longer forces Secure.
+  PARTICIPANT_SESSION_COOKIE_ALLOW_HTTP: booleanEnvSchema.default(false),
   PARTICIPANT_LOGIN_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).default(60_000),
   PARTICIPANT_LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(1_000).default(10),
   PARTICIPANT_ALLOWED_ORIGINS: z

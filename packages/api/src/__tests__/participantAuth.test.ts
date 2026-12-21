@@ -8,6 +8,7 @@ const securityConfig = {
   enabled: true,
   internalToken: "internal-secret",
   secureCookie: false,
+  allowHttpCookie: false,
 };
 
 vi.mock("@aif/shared", async (importOriginal) => {
@@ -21,6 +22,7 @@ vi.mock("@aif/shared", async (importOriginal) => {
       PARTICIPANT_SESSION_TTL_SECONDS: 3_600,
       PARTICIPANT_SESSION_COOKIE_NAME: "test_participant_session",
       PARTICIPANT_SESSION_COOKIE_SECURE: securityConfig.secureCookie,
+      PARTICIPANT_SESSION_COOKIE_ALLOW_HTTP: securityConfig.allowHttpCookie,
       PARTICIPANT_LOGIN_RATE_LIMIT_WINDOW_MS: 60_000,
       PARTICIPANT_LOGIN_RATE_LIMIT_MAX: 3,
       PARTICIPANT_ALLOWED_ORIGINS: ["http://localhost:5180", "https://team.example.test"],
@@ -97,6 +99,8 @@ beforeEach(() => {
   securityConfig.enabled = true;
   securityConfig.internalToken = "internal-secret";
   securityConfig.secureCookie = false;
+  securityConfig.allowHttpCookie = false;
+  vi.unstubAllEnvs();
 });
 
 describe("Participants Mode authentication", () => {
@@ -190,6 +194,47 @@ describe("Participants Mode authentication", () => {
     });
     expect(response.status).toBe(200);
     expect(response.headers.get("set-cookie")).toContain("Secure");
+  });
+
+  it("forces the Secure flag in production over plain http by default", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    await createParticipant({
+      username: "prod",
+      displayName: "Prod",
+      password: "safe login password",
+    });
+    const response = await createApp().request("http://board.local/auth/login", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: ALLOWED_ORIGIN,
+        "x-forwarded-for": "198.51.100.16",
+      },
+      body: JSON.stringify({ username: "prod", password: "safe login password" }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("set-cookie")).toContain("Secure");
+  });
+
+  it("omits the Secure flag in production over plain http when explicitly allowed", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    securityConfig.allowHttpCookie = true;
+    await createParticipant({
+      username: "home",
+      displayName: "Home",
+      password: "safe login password",
+    });
+    const response = await createApp().request("http://board.local/auth/login", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: ALLOWED_ORIGIN,
+        "x-forwarded-for": "198.51.100.17",
+      },
+      body: JSON.stringify({ username: "home", password: "safe login password" }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("set-cookie")).not.toContain("Secure");
   });
 
   it("lets a member change their own password without ending the current session", async () => {

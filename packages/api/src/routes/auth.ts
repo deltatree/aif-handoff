@@ -18,7 +18,7 @@ function sessionCookieIsSecure(requestUrl: string): boolean {
   const env = getEnv();
   return (
     env.PARTICIPANT_SESSION_COOKIE_SECURE ||
-    process.env.NODE_ENV === "production" ||
+    (process.env.NODE_ENV === "production" && !env.PARTICIPANT_SESSION_COOKIE_ALLOW_HTTP) ||
     new URL(requestUrl).protocol === "https:"
   );
 }
