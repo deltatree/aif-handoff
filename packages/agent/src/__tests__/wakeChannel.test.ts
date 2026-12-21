@@ -10,6 +10,7 @@ vi.mock("@aif/shared", () => ({
   }),
   getEnv: () => ({
     API_BASE_URL: "http://localhost:3009",
+    INTERNAL_BROADCAST_TOKEN: "internal-test-token",
   }),
 }));
 
@@ -23,6 +24,7 @@ import {
 } from "../wakeChannel.js";
 
 const wsMockState = vi.hoisted(() => ({
+  lastCreatedArgs: [] as unknown[],
   lastCreatedWs: null as null | {
     _simulateOpen(): void;
     _simulateClose(): void;
@@ -76,9 +78,10 @@ vi.mock("ws", () => ({
     static CONNECTING = wsMockState.MockWebSocket.CONNECTING;
     static CLOSED = wsMockState.MockWebSocket.CLOSED;
 
-    constructor() {
+    constructor(...args: unknown[]) {
       super();
       wsMockState.lastCreatedWs = this;
+      wsMockState.lastCreatedArgs = args;
     }
   },
 }));
@@ -106,6 +109,13 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 describe("wakeChannel", () => {
   describe("connectWakeChannel", () => {
+    it("sends the internal token so the API lets it in without a browser session", () => {
+      connectWakeChannel(vi.fn());
+      expect(wsMockState.lastCreatedArgs[1]).toMatchObject({
+        headers: { "x-internal-broadcast-token": "internal-test-token" },
+      });
+    });
+
     it("creates a WebSocket and returns true", () => {
       const callback = vi.fn();
       const result = connectWakeChannel(callback);

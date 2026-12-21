@@ -53,7 +53,7 @@ function isPublicParticipantPath(method: string, path: string): boolean {
   );
 }
 
-function hasTrustedInternalToken(c: Context): boolean {
+export function hasTrustedInternalToken(c: Context): boolean {
   const configured = getEnv().INTERNAL_BROADCAST_TOKEN?.trim() ?? "";
   if (!configured) return false;
   const candidate =

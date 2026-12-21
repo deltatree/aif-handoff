@@ -8,6 +8,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { randomUUID } from "node:crypto";
 import { createLegacyWebSocketBridge } from "./legacyWebSocket.js";
 import { participantRequestOriginIsAllowed } from "./middleware/csrf.js";
+import { hasTrustedInternalToken } from "./middleware/participantAuth.js";
 
 const log = logger("ws");
 
@@ -47,6 +48,14 @@ function cookieValue(header: string | undefined, name: string): string | null {
 export function authorizeWebSocketRequest(c: Context): WebSocketAuthorization {
   const env = getEnv();
   if (!env.PARTICIPANTS_MODE_ENABLED) {
+    return {
+      ok: true,
+      identity: { participantId: null, sessionId: null, expiresAt: null },
+    };
+  }
+
+  // The agent wake channel is a server-side client: no browser origin, no cookie.
+  if (hasTrustedInternalToken(c)) {
     return {
       ok: true,
       identity: { participantId: null, sessionId: null, expiresAt: null },

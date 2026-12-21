@@ -7,6 +7,7 @@ import { createTestDb } from "@aif/shared/server";
 const testDb = { current: createTestDb() };
 const ORIGIN = "http://127.0.0.1:5180";
 const COOKIE_NAME = "test_participant_session";
+const INTERNAL_TOKEN = "internal-test-token";
 
 vi.mock("@aif/shared", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@aif/shared")>();
@@ -18,6 +19,7 @@ vi.mock("@aif/shared", async (importOriginal) => {
       PARTICIPANTS_MODE_ENABLED: true,
       PARTICIPANT_SESSION_COOKIE_NAME: COOKIE_NAME,
       PARTICIPANT_ALLOWED_ORIGINS: [ORIGIN],
+      INTERNAL_BROADCAST_TOKEN: INTERNAL_TOKEN,
     }),
   };
 });
@@ -219,4 +221,58 @@ describe("Participants Mode WebSocket authentication", () => {
       }
     },
   );
+
+  it("lets the agent wake channel in with the internal token, without origin or cookie", async () => {
+    const app = new Hono();
+    const setup = setupWebSocket(app, false);
+    let ready: (() => void) | null = null;
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const server = startServer({
+      fetch: app.fetch,
+      hostname: "127.0.0.1",
+      port: 0,
+      ...setup,
+      onStarted() {
+        ready?.();
+      },
+      logger: createLogger(),
+    });
+    await started;
+    const address = server.address() as AddressInfo;
+    const httpUrl = `http://127.0.0.1:${address.port}/ws`;
+    const wsUrl = `ws://127.0.0.1:${address.port}/ws`;
+
+    try {
+      const wrongToken = await fetch(httpUrl, {
+        headers: { "x-internal-broadcast-token": "wrong-token" },
+      });
+      expect(wrongToken.status).toBe(403);
+
+      const agentSocket = new WebSocket(wsUrl, {
+        headers: { "x-internal-broadcast-token": INTERNAL_TOKEN },
+      });
+      const connected = waitForMessage(agentSocket);
+      await new Promise<void>((resolve, reject) => {
+        agentSocket.once("open", resolve);
+        agentSocket.once("error", reject);
+      });
+      expect(await connected).toMatchObject({
+        type: "ws:connected",
+        payload: { participantId: null },
+      });
+    } finally {
+      closeAllWebSocketClients();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => {
+          if (error) {
+            reject(error);
+            return;
+          }
+          resolve();
+        });
+      });
+    }
+  });
 });

@@ -135,7 +135,11 @@ export function connectWakeChannel(onWake: WakeCallback): boolean {
   const wsUrl = getWsUrl();
 
   try {
-    _ws = new WebSocket(wsUrl);
+    // Participants Mode admits server-side clients by the internal token only.
+    const token = getEnv().INTERNAL_BROADCAST_TOKEN?.trim();
+    _ws = new WebSocket(wsUrl, {
+      headers: token ? { "x-internal-broadcast-token": token } : {},
+    });
 
     _ws.addEventListener("open", () => {
       _reconnectAttempts = 0;
