@@ -9,6 +9,7 @@ const logActivityMock = vi.fn();
 const assertCurrentBranchMock = vi.fn();
 const restorePersistedBranchMock = vi.fn();
 const getCurrentBranchMock = vi.fn();
+const restoreWorkingTreeMock = vi.fn((): string[] => []);
 
 vi.mock("@aif/shared/server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@aif/shared/server")>();
@@ -30,6 +31,11 @@ vi.mock("../gitBranch.js", () => ({
   assertCurrentBranch: assertCurrentBranchMock,
   restorePersistedBranch: restorePersistedBranchMock,
   getCurrentBranch: getCurrentBranchMock,
+}));
+
+vi.mock("../workingTreeSnapshot.js", () => ({
+  takeWorkingTreeSnapshot: () => null,
+  restoreWorkingTree: restoreWorkingTreeMock,
 }));
 
 const { runVerifier } = await import("../subagents/verifier.js");
@@ -62,6 +68,7 @@ describe("runVerifier", () => {
     assertCurrentBranchMock.mockReset();
     restorePersistedBranchMock.mockReset();
     getCurrentBranchMock.mockReset();
+    restoreWorkingTreeMock.mockReset().mockReturnValue([]);
 
     testDb.current
       .insert(projects)
@@ -134,6 +141,38 @@ describe("runVerifier", () => {
       "Agent",
       "verify stage complete (aif-verify)",
     );
+  });
+
+  it("tells the verifier its role and the exact verdict format", async () => {
+    executeSubagentQueryMock.mockResolvedValueOnce({ resultText: passingReport });
+    await runVerifier("task-loop", "/tmp/verifier-test");
+    const { prompt } = executeSubagentQueryMock.mock.calls[0]?.[0] as { prompt: string };
+    expect(prompt).toContain("Do not change any project file");
+    expect(prompt).toContain("```aif-gate-result");
+    expect(prompt).toContain('"command": "/aif-fix"');
+  });
+
+  it("verifies again when the verdict is missing, and blocks when it stays missing", async () => {
+    executeSubagentQueryMock
+      .mockResolvedValueOnce({ resultText: "Work completed" })
+      .mockResolvedValueOnce({ resultText: passingReport });
+    await runVerifier("task-loop", "/tmp/verifier-test");
+    expect(executeSubagentQueryMock).toHaveBeenCalledTimes(2);
+    expect(executeSubagentQueryMock.mock.calls[1]?.[0]).toMatchObject({ agentName: "aif-verify" });
+
+    executeSubagentQueryMock.mockReset().mockResolvedValue({ resultText: "Work completed" });
+    await expect(runVerifier("task-loop", "/tmp/verifier-test")).rejects.toBeInstanceOf(
+      StageManualBlockError,
+    );
+    expect(executeSubagentQueryMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not accept a pass from a verifier that changed project files", async () => {
+    restoreWorkingTreeMock.mockReturnValueOnce(["server.js"]).mockReturnValueOnce([]);
+    executeSubagentQueryMock.mockResolvedValue({ resultText: passingReport });
+    await runVerifier("task-loop", "/tmp/verifier-test");
+    expect(executeSubagentQueryMock).toHaveBeenCalledTimes(2);
+    expect(savedReview()).toContain("server.js");
   });
 
   it("throws when the structured verify gate is blocking", async () => {
@@ -263,13 +302,13 @@ describe("runVerifier", () => {
   ])(
     "blocks an invalid final gate without falling back to an earlier gate",
     async (invalidGate) => {
-      executeSubagentQueryMock.mockResolvedValueOnce({
+      executeSubagentQueryMock.mockResolvedValue({
         resultText: `${blockingReport}\n${invalidGate}`,
       });
       await expect(runVerifier("task-loop", "/tmp/verifier-test")).rejects.toThrow(
         "valid final aif-gate-result",
       );
-      expect(executeSubagentQueryMock).toHaveBeenCalledTimes(1);
+      expect(executeSubagentQueryMock).toHaveBeenCalledTimes(2);
     },
   );
 
