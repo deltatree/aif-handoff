@@ -32,6 +32,15 @@ Your final message must end with exactly one block in this format:
 // One extra verification when the verifier gave no usable verdict.
 const MAX_VERDICT_ATTEMPTS = 2;
 
+// Fixes already spent on a task whose stage was interrupted by an outage. Without it every
+// outage would grant a full new set of fixes and a task could go round in circles.
+const spentFixAttempts = new Map<string, number>();
+
+/** Test helper. */
+export function _resetSpentFixAttempts(): void {
+  spentFixAttempts.clear();
+}
+
 function extractVerifyGateResult(
   resultText: string,
   remediationEnabled: boolean,
@@ -151,7 +160,9 @@ Task description: ${task.description}`;
   });
 
   let verdictAttempts = 0;
-  for (let fixAttempts = 0; ; fixAttempts++) {
+  const alreadySpent = spentFixAttempts.get(taskId) ?? 0;
+  spentFixAttempts.delete(taskId);
+  for (let fixAttempts = alreadySpent; ; fixAttempts++) {
     let resultText: string;
     let changedFiles: string[] = [];
     verdictAttempts++;
@@ -168,6 +179,9 @@ Task description: ${task.description}`;
         workflowKind: "verifier",
         fallbackSlashCommand: verifySlashCommand,
       }));
+    } catch (err) {
+      if (fixAttempts > 0) spentFixAttempts.set(taskId, fixAttempts);
+      throw err;
     } finally {
       // Also after a failure: the verifier leaves no trace, so the stage can simply be retried.
       if (remediationEnabled) changedFiles = restoreWorkingTree(projectRoot, snapshot);

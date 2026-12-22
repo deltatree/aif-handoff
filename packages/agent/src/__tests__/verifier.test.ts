@@ -38,7 +38,7 @@ vi.mock("../workingTreeSnapshot.js", () => ({
   restoreWorkingTree: restoreWorkingTreeMock,
 }));
 
-const { runVerifier } = await import("../subagents/verifier.js");
+const { runVerifier, _resetSpentFixAttempts } = await import("../subagents/verifier.js");
 const { classifyStageError, StageManualBlockError } = await import("../stageErrorHandler.js");
 
 function gateResult(gate: unknown): string {
@@ -63,6 +63,7 @@ describe("runVerifier", () => {
     vi.stubEnv("AGENT_VERIFY_MAX_FIX_ATTEMPTS", "2");
     resetEnvCache();
     testDb.current = createTestDb();
+    _resetSpentFixAttempts();
     executeSubagentQueryMock.mockReset();
     logActivityMock.mockReset();
     assertCurrentBranchMock.mockReset();
@@ -396,6 +397,32 @@ describe("runVerifier", () => {
     expect(executeSubagentQueryMock).toHaveBeenCalledTimes(3);
     expect(restoreWorkingTreeMock).toHaveBeenCalledTimes(2);
     expect(savedReview()).toContain("Applied fix");
+  });
+
+  it("keeps counting fixes when the stage is retried after an outage", async () => {
+    executeSubagentQueryMock
+      .mockResolvedValueOnce({ resultText: blockingReport })
+      .mockResolvedValueOnce({ resultText: "Fix one" })
+      .mockRejectedValueOnce(new Error("Runtime unavailable"));
+    await expect(runVerifier("task-loop", "/tmp/verifier-test")).rejects.toThrow();
+
+    executeSubagentQueryMock.mockReset();
+    executeSubagentQueryMock
+      .mockResolvedValueOnce({ resultText: blockingReport })
+      .mockResolvedValueOnce({ resultText: "Fix two" })
+      .mockResolvedValueOnce({ resultText: blockingReport });
+    await expect(runVerifier("task-loop", "/tmp/verifier-test")).rejects.toMatchObject({
+      blockedReason: expect.stringContaining("Remediation limit (2) reached"),
+    });
+    expect(executeSubagentQueryMock).toHaveBeenCalledTimes(3);
+
+    // A person who retries after the limit gets a full set of attempts again.
+    executeSubagentQueryMock.mockReset();
+    executeSubagentQueryMock
+      .mockResolvedValueOnce({ resultText: blockingReport })
+      .mockResolvedValueOnce({ resultText: "Fix three" })
+      .mockResolvedValueOnce({ resultText: passingReport });
+    await runVerifier("task-loop", "/tmp/verifier-test");
   });
 
   it("stops before re-verification when the fixer changes branches", async () => {
