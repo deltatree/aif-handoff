@@ -168,13 +168,8 @@ Task description: ${task.description}`;
         workflowKind: "verifier",
         fallbackSlashCommand: verifySlashCommand,
       }));
-    } catch (err) {
-      if (fixAttempts === 0) throw err;
-      log.error({ taskId, fixAttempts, err }, "Verification failed after remediation");
-      throw new StageManualBlockError(
-        "Verification failed after remediation. The working tree may contain changes; inspect it before retrying.",
-      );
     } finally {
+      // Also after a failure: the verifier leaves no trace, so the stage can simply be retried.
       if (remediationEnabled) changedFiles = restoreWorkingTree(projectRoot, snapshot);
     }
     if (!remediationEnabled && expectedBranch) {

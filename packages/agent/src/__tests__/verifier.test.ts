@@ -386,15 +386,15 @@ describe("runVerifier", () => {
     expect(savedReview()).toContain("Existing review");
   });
 
-  it("manually blocks a failed re-verification after changes were applied", async () => {
+  it("leaves a failed re-verification to the normal retry, because it changed nothing", async () => {
+    const outage = new Error("Runtime unavailable");
     executeSubagentQueryMock
       .mockResolvedValueOnce({ resultText: blockingReport })
       .mockResolvedValueOnce({ resultText: "Applied fix" })
-      .mockRejectedValueOnce(new Error("Runtime unavailable"));
-    await expect(runVerifier("task-loop", "/tmp/verifier-test")).rejects.toBeInstanceOf(
-      StageManualBlockError,
-    );
+      .mockRejectedValueOnce(outage);
+    await expect(runVerifier("task-loop", "/tmp/verifier-test")).rejects.toBe(outage);
     expect(executeSubagentQueryMock).toHaveBeenCalledTimes(3);
+    expect(restoreWorkingTreeMock).toHaveBeenCalledTimes(2);
     expect(savedReview()).toContain("Applied fix");
   });
 
