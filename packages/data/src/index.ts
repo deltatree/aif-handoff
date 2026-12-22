@@ -1253,7 +1253,10 @@ export function createTask(input: {
   const env = getEnv();
   const resolvedPlannerMode = input.plannerMode ?? td.plannerMode ?? "fast";
   const resolvedAutoMode = input.autoMode ?? td.autoMode ?? true;
-  const resolvedUseSubagents = input.useSubagents ?? td.useSubagents ?? env.AGENT_USE_SUBAGENTS;
+  // Subagent workflows skip the verify stage, so an enforced verification rules them out.
+  const alwaysVerify = env.AIF_TASKS_ALWAYS_VERIFY;
+  const resolvedUseSubagents =
+    !alwaysVerify && (input.useSubagents ?? td.useSubagents ?? env.AGENT_USE_SUBAGENTS);
   const resolvedMaxReviewIterations =
     input.maxReviewIterations ?? td.maxReviewIterations ?? env.AGENT_MAX_REVIEW_ITERATIONS;
 
@@ -1268,7 +1271,9 @@ export function createTask(input: {
 
   // Subagent workflows own their own improve/verify passes.
   const resolvedRunPlanImprove = resolvedUseSubagents ? false : input.runPlanImprove;
-  const resolvedRunPostVerify = resolvedUseSubagents ? false : input.runPostVerify;
+  const resolvedRunPostVerify = resolvedUseSubagents
+    ? false
+    : alwaysVerify || input.runPostVerify;
 
   // Auto-compute planPath for full mode when no explicit path is provided
   let resolvedPlanPath = input.planPath;

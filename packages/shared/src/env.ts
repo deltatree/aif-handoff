@@ -288,6 +288,7 @@ const envSchema = z.object({
   AIF_AGENT_ISOLATED_PROJECT_ADMISSION_ENABLED: booleanEnvSchema.default(false),
   AIF_AGENT_ATTEMPT_RECOVERY_ENABLED: booleanEnvSchema.default(false),
   AIF_AGENT_VERIFY_REMEDIATION_ENABLED: booleanEnvSchema.default(false),
+  AIF_TASKS_ALWAYS_VERIFY: booleanEnvSchema.default(false),
   AIF_GITHUB_PROJECT_CLONE_ENABLED: booleanEnvSchema.default(false),
   AIF_GITHUB_ISSUE_PR_ENABLED: booleanEnvSchema.default(false),
   AIF_RUNTIME_ANTIGRAVITY_ENABLED: booleanEnvSchema.default(false),

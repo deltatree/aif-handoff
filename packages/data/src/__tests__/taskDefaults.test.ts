@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { projects } from "@aif/shared";
 import { createTestDb } from "@aif/shared/server";
-import { clearProjectConfigCache } from "@aif/shared";
+import { clearProjectConfigCache, resetEnvCache } from "@aif/shared";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -149,6 +149,31 @@ describe("createTask task_defaults fallback", () => {
       expect(task!.maxReviewIterations).toBe(3); // AGENT_MAX_REVIEW_ITERATIONS
     },
   );
+
+  it("verifies every new task when AIF_TASKS_ALWAYS_VERIFY is set, whatever the caller sent", () => {
+    vi.stubEnv("AIF_TASKS_ALWAYS_VERIFY", "true");
+    resetEnvCache();
+    try {
+      const plain = createTask({
+        projectId: PROJECT_ID,
+        title: "Browser",
+        description: "d",
+        runPostVerify: false,
+      });
+      const subagents = createTask({
+        projectId: PROJECT_ID,
+        title: "Subagents",
+        description: "d",
+        useSubagents: true,
+      });
+      expect(plain!.runPostVerify).toBe(true);
+      expect(subagents!.runPostVerify).toBe(true);
+      expect(subagents!.useSubagents).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      resetEnvCache();
+    }
+  });
 
   it("lets subagent mode from task_defaults disable the improve/verify passes", () => {
     writeTaskDefaults("task_defaults:\n  useSubagents: true\n");
