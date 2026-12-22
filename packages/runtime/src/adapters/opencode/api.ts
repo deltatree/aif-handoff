@@ -386,6 +386,42 @@ async function requestJson<T>(
   }
 }
 
+/**
+ * A message that starts with "/skill-name" is plain text for OpenCode: only the model could decide
+ * to load the skill, and it usually does not. Look the skill up and return its instructions.
+ */
+async function loadSkillInstructions(
+  input: RuntimeRunInput,
+  logger?: OpenCodeApiLogger,
+): Promise<string | null> {
+  const name = /^\s*\/([a-z0-9][a-z0-9-]*)(?=\s|$)/.exec(input.prompt)?.[1];
+  if (!name) return null;
+  try {
+    const skills = await requestJson<unknown>(input, {
+      method: "GET",
+      path: "/skill",
+      timeoutMs: 30_000,
+      logger,
+      logMessage: "Loading OpenCode skill",
+    });
+    const skill = (Array.isArray(skills) ? skills : [])
+      .map(asRecord)
+      .find((candidate) => candidate.name === name);
+    const content = readString(skill?.content);
+    if (content) {
+      const directory = readString(skill?.location)?.replace(/\/[^/]*$/, "") ?? "unknown";
+      return `The message starts with /${name}. Follow this skill; text after the command is its input. Its files are in ${directory}.\n<skill name="${name}">\n${content.trim()}\n</skill>`;
+    }
+    logger?.warn?.({ skill: name }, "OpenCode does not know the skill, sending the prompt only");
+  } catch (error) {
+    logger?.warn?.(
+      { skill: name, error: error instanceof Error ? error.message : String(error) },
+      "OpenCode skill could not be loaded, sending the prompt only",
+    );
+  }
+  return null;
+}
+
 export async function createOpenCodeSession(
   input: RuntimeRunInput,
   logger?: OpenCodeApiLogger,
@@ -451,14 +487,13 @@ export async function runOpenCodeApi(
     };
   }
 
-  if (input.systemPrompt) {
-    body.system = input.systemPrompt;
-  }
-
-  if (input.execution?.systemPromptAppend) {
-    body.system = body.system
-      ? `${String(body.system)}\n\n${input.execution.systemPromptAppend}`
-      : input.execution.systemPromptAppend;
+  const system = [
+    await loadSkillInstructions(input, logger),
+    input.systemPrompt,
+    input.execution?.systemPromptAppend,
+  ].filter(Boolean);
+  if (system.length > 0) {
+    body.system = system.join("\n\n");
   }
 
   if (input.execution?.outputSchema) {

@@ -177,6 +177,66 @@ describe("OpenCode API transport", () => {
     });
   });
 
+  describe("when the prompt starts with a skill command", () => {
+    const session = () =>
+      jsonResponse({ id: "session-1", time: { created: 1710000000, updated: 1710000001 } });
+    const answer = () =>
+      jsonResponse({
+        info: { id: "message-1", role: "assistant", time: 1710000002 },
+        parts: [{ type: "text", text: "ok" }],
+      });
+    const sentBody = (call: number) =>
+      JSON.parse(String((fetchMock.mock.calls[call] as [string, RequestInit])[1].body)) as {
+        system?: string;
+        parts: Array<{ text: string }>;
+      };
+
+    it("sends the skill instructions as system text, before the caller's own", async () => {
+      fetchMock
+        .mockResolvedValueOnce(session())
+        .mockResolvedValueOnce(
+          jsonResponse([
+            { name: "aif-plan", location: "/p/skills/aif-plan/SKILL.md", content: "PLAN STEPS" },
+            {
+              name: "aif-verify",
+              location: "/p/skills/aif-verify/SKILL.md",
+              content: "CHECK STEPS",
+            },
+          ]),
+        )
+        .mockResolvedValueOnce(answer());
+
+      await runOpenCodeApi(
+        createRunInput({
+          prompt: "/aif-verify\n\nTask title: T",
+          execution: { systemPromptAppend: "ROLE" },
+        }),
+      );
+
+      expect(String(fetchMock.mock.calls[1]?.[0])).toContain("/skill");
+      const body = sentBody(2);
+      expect(body.system).toMatch(/\/p\/skills\/aif-verify[\s\S]*CHECK STEPS[\s\S]*ROLE/);
+      expect(body.system).not.toContain("PLAN STEPS");
+      expect(body.parts[0].text).toBe("/aif-verify\n\nTask title: T");
+    });
+
+    it("runs without the instructions when the skill is unknown or the list is unavailable", async () => {
+      fetchMock
+        .mockResolvedValueOnce(session())
+        .mockResolvedValueOnce(jsonResponse([]))
+        .mockResolvedValueOnce(answer())
+        .mockResolvedValueOnce(session())
+        .mockResolvedValueOnce(new Response("nope", { status: 500 }))
+        .mockResolvedValueOnce(answer());
+
+      await runOpenCodeApi(createRunInput({ prompt: "/aif-plan fast" }));
+      await runOpenCodeApi(createRunInput({ prompt: "/aif-plan fast" }));
+
+      expect(sentBody(2).system ?? "").not.toContain("skill");
+      expect(sentBody(5).parts[0].text).toBe("/aif-plan fast");
+    });
+  });
+
   it("passes provider-advertised reasoning effort in the session message", async () => {
     fetchMock
       .mockResolvedValueOnce(
