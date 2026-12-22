@@ -113,29 +113,68 @@ describe("OpenCode API transport", () => {
     expect(events).toHaveLength(1);
   });
 
-  it("fails the run when the assistant message carries an error", async () => {
-    fetchMock
-      .mockResolvedValueOnce(
-        jsonResponse({
-          id: "session-1",
-          title: "title",
-          time: { created: 1710000000, updated: 1710000001 },
-          version: { providerID: "anthropic", modelID: "claude-sonnet-4" },
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          info: {
-            id: "message-1",
-            role: "assistant",
-            time: 1710000002,
-            error: { name: "UnknownError", data: { message: "Tool arguments were not valid" } },
-          },
-          parts: [{ type: "text", text: "partial work" }],
-        }),
-      );
+  describe("when the assistant message carries an error", () => {
+    const session = () =>
+      jsonResponse({ id: "session-1", time: { created: 1710000000, updated: 1710000001 } });
+    const message = (error: unknown, text: string) =>
+      jsonResponse({
+        info: { id: "message-1", role: "assistant", time: 1710000002, ...(error ? { error } : {}) },
+        parts: [{ type: "text", text }],
+      });
+    const providerError = {
+      name: "UnknownError",
+      data: { message: "Provider sent an error instead of an answer" },
+    };
 
-    await expect(runOpenCodeApi(createRunInput())).rejects.toThrow(/Tool arguments were not valid/);
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("continues in the same session after a passing error", async () => {
+      fetchMock
+        .mockResolvedValueOnce(session())
+        .mockResolvedValueOnce(message(providerError, "partial work"))
+        .mockResolvedValueOnce(message(null, "finished"));
+
+      const run = runOpenCodeApi(createRunInput());
+      await vi.runAllTimersAsync();
+      const result = await run;
+
+      expect(result.outputText).toBe("finished");
+      expect(result.sessionId).toBe("session-1");
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      const [url, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+      expect(String(url)).toContain("/session/session-1/message");
+      const sent = JSON.parse(String(init.body)) as { parts: Array<{ text: string }> };
+      expect(sent.parts[0].text).toMatch(/continue/i);
+    });
+
+    it("fails the run when the error does not pass", async () => {
+      fetchMock.mockResolvedValueOnce(session());
+      for (let i = 0; i < 4; i++) fetchMock.mockResolvedValueOnce(message(providerError, ""));
+
+      const run = expect(runOpenCodeApi(createRunInput())).rejects.toThrow(
+        /error instead of an answer/,
+      );
+      await vi.runAllTimersAsync();
+      await run;
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+    });
+
+    it.each([
+      ["aborted runs", { name: "MessageAbortedError", data: { message: "Aborted" } }],
+      ["rejected logins", { name: "APIError", data: { message: "401 unauthorized" } }],
+    ])("does not continue after %s", async (_label, error) => {
+      fetchMock.mockResolvedValueOnce(session()).mockResolvedValueOnce(message(error, ""));
+
+      const run = expect(runOpenCodeApi(createRunInput())).rejects.toThrow();
+      await vi.runAllTimersAsync();
+      await run;
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("passes provider-advertised reasoning effort in the session message", async () => {

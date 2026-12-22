@@ -283,6 +283,26 @@ function mapSession(
   };
 }
 
+// A provider error in the middle of an answer passes within seconds, but failing the run throws
+// away everything the session has done. Continue the session a few times before giving up.
+const MAX_SESSION_CONTINUATIONS = 3;
+const CONTINUE_DELAY_MS = 5_000;
+const CONTINUE_RATE_LIMIT_DELAY_MS = 90_000;
+const CONTINUE_PROMPT =
+  "Your last answer was cut off by a provider error. Continue exactly where you stopped. " +
+  "Check the current state of the files first and do not repeat work that is already done.";
+const FINAL_ERROR_CATEGORIES: ReadonlySet<string> = new Set([
+  "auth",
+  "permission",
+  "model_not_found",
+  "context_length",
+  "content_filter",
+]);
+
+function canContinueAfter(messageError: string, category: string): boolean {
+  return !messageError.startsWith("MessageAbortedError") && !FINAL_ERROR_CATEGORIES.has(category);
+}
+
 async function parseJsonResponse<T>(response: Response): Promise<T> {
   const text = await response.text();
   if (text.trim().length === 0) {
@@ -466,20 +486,41 @@ export async function runOpenCodeApi(
     body.agent = "build";
   }
 
-  const messagePayload = await requestJson<{ info?: unknown; parts?: unknown[] }>(input, {
-    method: "POST",
-    path: `/session/${encodeURIComponent(activeSession.id)}/message`,
-    body,
-    longRunning: true,
-    logger,
-    logMessage: "Posting OpenCode session message",
-  });
+  const postMessage = (messageBody: Record<string, unknown>) =>
+    requestJson<{ info?: unknown; parts?: unknown[] }>(input, {
+      method: "POST",
+      path: `/session/${encodeURIComponent(activeSession.id)}/message`,
+      body: messageBody,
+      longRunning: true,
+      logger,
+      logMessage: "Posting OpenCode session message",
+    });
+
+  let messagePayload = await postMessage(body);
 
   // OpenCode answers 200 even when the model run failed; the failure sits in
   // info.error. Treating that as success advances the task with no work done.
-  const messageError = readAssistantError(messagePayload.info);
-  if (messageError) {
-    throw classifyOpenCodeRuntimeError(new Error(messageError));
+  for (let continuation = 1; ; continuation++) {
+    const messageError = readAssistantError(messagePayload.info);
+    if (!messageError) break;
+    const classified = classifyOpenCodeRuntimeError(new Error(messageError));
+    if (
+      continuation > MAX_SESSION_CONTINUATIONS ||
+      !canContinueAfter(messageError, classified.category)
+    ) {
+      throw classified;
+    }
+    logger?.warn?.(
+      { runtimeId, sessionId: activeSession.id, continuation, category: classified.category },
+      "OpenCode answer was cut off by a provider error, continuing the session",
+    );
+    const delayMs =
+      classified.category === "rate_limit" ? CONTINUE_RATE_LIMIT_DELAY_MS : CONTINUE_DELAY_MS;
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    messagePayload = await postMessage({
+      ...body,
+      parts: [{ type: "text", text: CONTINUE_PROMPT }],
+    });
   }
 
   const parts = Array.isArray(messagePayload.parts) ? messagePayload.parts : [];
