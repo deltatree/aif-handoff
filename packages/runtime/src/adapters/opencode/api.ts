@@ -316,12 +316,16 @@ function findRepeatedToolCall(messages: unknown): string | null {
       const parts = asRecord(message).parts;
       return Array.isArray(parts) ? parts.map(asRecord) : [];
     })
-    .filter((part) => part.type === "tool" && asRecord(part.state).status === "completed")
+    .filter(
+      (part) =>
+        part.type === "tool" &&
+        ["completed", "error"].includes(String(asRecord(part.state).status)),
+    )
     .slice(-REPEAT_WINDOW);
   const counts = new Map<string, number>();
   for (const call of calls) {
     const state = asRecord(call.state);
-    const key = JSON.stringify([call.tool, state.input, state.output]);
+    const key = JSON.stringify([call.tool, state.input, state.output, state.error]);
     const count = (counts.get(key) ?? 0) + 1;
     if (count >= REPEAT_LIMIT) return readString(call.tool) ?? "unknown";
     counts.set(key, count);

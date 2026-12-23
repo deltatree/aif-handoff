@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { projects, resetEnvCache, tasks } from "@aif/shared";
 import { createTestDb } from "@aif/shared/server";
@@ -359,6 +362,36 @@ describe("runVerifier", () => {
       .mockResolvedValueOnce({ resultText: passingReport });
     await runVerifier("task-loop", "/tmp/verifier-test");
     expect(executeSubagentQueryMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("tells verifier and fixer where the project allows commands to run", async () => {
+    const root = mkdtempSync(join(tmpdir(), "verifier-runtime-"));
+    const rule =
+      '- **Runtime:** container, run `docker run --rm -v "$PWD:$PWD" node:22-slim npm test`';
+    writeFileSync(join(root, "AGENTS.local.md"), `# Language\n\n- German only.\n\n${rule}\n`);
+    executeSubagentQueryMock
+      .mockResolvedValueOnce({ resultText: blockingReport })
+      .mockResolvedValueOnce({ resultText: "fixed" })
+      .mockResolvedValueOnce({ resultText: passingReport });
+
+    try {
+      await runVerifier("task-loop", root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+
+    const prompts = executeSubagentQueryMock.mock.calls.map(([call]) => call.prompt);
+    expect(prompts).toHaveLength(3);
+    for (const prompt of prompts) {
+      expect(prompt).toContain(rule);
+      expect(prompt).not.toContain("German only");
+    }
+  });
+
+  it("does not mention a runtime rule when the project has none", async () => {
+    executeSubagentQueryMock.mockResolvedValueOnce({ resultText: passingReport });
+    await runVerifier("task-loop", "/tmp/verifier-test");
+    expect(executeSubagentQueryMock.mock.calls[0][0].prompt).not.toContain("Runtime");
   });
 
   it("reads a verdict that follows the text without a line break", async () => {

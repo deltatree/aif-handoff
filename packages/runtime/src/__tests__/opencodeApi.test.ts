@@ -234,6 +234,25 @@ describe("OpenCode API transport", () => {
       expect(aborts).toHaveLength(1);
     });
 
+    it("also counts calls that are refused every time", async () => {
+      const refused = {
+        info: { role: "assistant" },
+        parts: [
+          {
+            type: "tool",
+            tool: "bash",
+            state: { status: "error", input: { command: "npm install" }, error: "not allowed" },
+          },
+        ],
+      };
+      const aborts = serve(() => Array.from({ length: 8 }, () => refused));
+
+      const run = expect(runOpenCodeApi(createRunInput())).rejects.toThrow(/repeated the same/i);
+      await vi.advanceTimersByTimeAsync(11 * MINUTE);
+      await run;
+      expect(aborts).toHaveLength(1);
+    });
+
     it.each([
       [
         "the output changes",

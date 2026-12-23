@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { findProjectById, findTaskById, setTaskFields } from "@aif/data";
 import { createRuntimeWorkflowSpec } from "@aif/runtime";
 import { getEnv, logger } from "@aif/shared";
@@ -102,6 +104,21 @@ function extractVerifyGateResult(
   }
 }
 
+/** Where the project allows commands to run. A guard refuses them elsewhere, and models keep retrying. */
+function runtimeRules(projectRoot: string): string {
+  let text: string;
+  try {
+    text = readFileSync(join(projectRoot, "AGENTS.local.md"), "utf8");
+  } catch {
+    return ""; // The file is optional.
+  }
+  const rules = text.split(/\r?\n/).filter((line) => line.startsWith("- **Runtime:**"));
+  if (rules.length === 0) return "";
+  return `
+The project defines where installs, tests, builds and servers may run. Use this way from the first command on. A refused command stays refused: never repeat it unchanged.
+${rules.join("\n")}`;
+}
+
 function changedByChecks(changedFiles: string[]): VerifyGateResult {
   return {
     status: "fail",
@@ -156,7 +173,7 @@ export async function runVerifier(taskId: string, projectRoot: string): Promise<
   const maxFixAttempts = getEnv().AGENT_VERIFY_MAX_FIX_ATTEMPTS;
   const verifySlashCommand = "/aif-verify";
   const verificationScope = `IMPORTANT: Your working directory is ${projectRoot}
-All file reads, searches, and verification commands must stay within this directory. Do NOT navigate to parent directories or other projects.`;
+All file reads, searches, and verification commands must stay within this directory. Do NOT navigate to parent directories or other projects.${runtimeRules(projectRoot)}`;
   const remediationScope = `${verificationScope}
 All edits must stay within this directory.
 Keep the current task branch and worktree. Do not switch branches or create worktrees.
