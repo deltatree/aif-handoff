@@ -176,6 +176,36 @@ describe("runVerifier", () => {
     expect(savedReview()).toContain("server.js");
   });
 
+  it("has files that every check changes repaired instead of blocking the task", async () => {
+    // Tests that write into the real data files void each pass, however often it is repeated.
+    restoreWorkingTreeMock
+      .mockReturnValueOnce(["data/lists.json"])
+      .mockReturnValueOnce(["data/lists.json"])
+      .mockReturnValueOnce([]);
+    executeSubagentQueryMock
+      .mockResolvedValueOnce({ resultText: passingReport })
+      .mockResolvedValueOnce({ resultText: passingReport })
+      .mockResolvedValueOnce({ resultText: "Tests use a temporary folder" })
+      .mockResolvedValueOnce({ resultText: passingReport });
+    await runVerifier("task-loop", "/tmp/verifier-test");
+    const calls = executeSubagentQueryMock.mock.calls.map(([call]) => call);
+    expect(calls.map((call) => call.fallbackSlashCommand)).toEqual([
+      "/aif-verify",
+      "/aif-verify",
+      "/aif-fix",
+      "/aif-verify",
+    ]);
+    expect(calls[2].prompt).toContain("data/lists.json");
+  });
+
+  it("still blocks when the checks keep changing files after all fixes", async () => {
+    restoreWorkingTreeMock.mockReturnValue(["data/lists.json"]);
+    executeSubagentQueryMock.mockResolvedValue({ resultText: passingReport });
+    await expect(runVerifier("task-loop", "/tmp/verifier-test")).rejects.toMatchObject({
+      blockedReason: expect.stringContaining("Remediation limit (2) reached"),
+    });
+  });
+
   it("throws when the structured verify gate is blocking", async () => {
     testDb.current
       .insert(tasks)

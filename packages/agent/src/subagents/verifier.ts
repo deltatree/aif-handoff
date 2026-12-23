@@ -87,6 +87,22 @@ function extractVerifyGateResult(
   }
 }
 
+function changedByChecks(changedFiles: string[]): VerifyGateResult {
+  return {
+    status: "fail",
+    blocking: true,
+    blockers: [
+      {
+        id: "checks-change-files",
+        summary:
+          "Running the checks changes these project files, so no verdict can count. Find out what writes them. Tests must use their own temporary location and never the real data. Files the program creates while running belong in the project's ignore file. Do not remove or weaken a test.",
+        files: changedFiles,
+      },
+    ],
+    suggestedCommand: "/aif-fix",
+  };
+}
+
 function saveReport(taskId: string, heading: string, resultText: string): void {
   const existingReview = findTaskById(taskId)?.reviewComments?.trim();
   const report = `## ${heading}\n\n${resultText}`;
@@ -201,8 +217,9 @@ Task description: ${task.description}`;
 
     let gate = extractVerifyGateResult(resultText, remediationEnabled);
     if (gate && changedFiles.length > 0 && gate.status !== "fail") {
-      // The verdict describes the verifier's own version, not the implementer's.
-      gate = null;
+      // The verdict describes the verifier's own version, not the implementer's. When it happens
+      // again, the checks themselves write there (tests using the real data files): a defect to fix.
+      gate = verdictAttempts < MAX_VERDICT_ATTEMPTS ? null : changedByChecks(changedFiles);
     }
     log.debug(
       { taskId, fixAttempts, remediationEnabled, gateStatus: gate?.status ?? null },
