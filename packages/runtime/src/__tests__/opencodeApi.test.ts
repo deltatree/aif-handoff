@@ -177,6 +177,94 @@ describe("OpenCode API transport", () => {
     });
   });
 
+  describe("when the model repeats itself", () => {
+    const MINUTE = 60_000;
+    const step = (command: string, output: string) => ({
+      info: { role: "assistant" },
+      parts: [
+        { type: "text", text: "Let me look again" },
+        { type: "tool", tool: "bash", state: { status: "completed", input: { command }, output } },
+      ],
+    });
+
+    /** Fake server: the run answers after ten minutes, or at once when it is aborted. */
+    function serve(steps: () => unknown[]) {
+      const aborts: string[] = [];
+      let answer: (response: Response) => void = () => {};
+      fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+        if (init.method === "GET") return jsonResponse(steps());
+        if (url.endsWith("/session")) return jsonResponse({ id: "session-1" });
+        if (url.endsWith("/session/session-1/abort")) {
+          aborts.push(url);
+          const error = { name: "MessageAbortedError", data: { message: "Aborted" } };
+          answer(jsonResponse({ info: { role: "assistant", error }, parts: [] }));
+          return jsonResponse(true);
+        }
+        return new Promise<Response>((resolve) => {
+          answer = resolve;
+          setTimeout(
+            () =>
+              resolve(
+                jsonResponse({
+                  info: { role: "assistant" },
+                  parts: [{ type: "text", text: "finished" }],
+                }),
+              ),
+            10 * MINUTE,
+          );
+        });
+      });
+      return aborts;
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("aborts the session and fails the run, also with a few other calls in between", async () => {
+      const same = Array.from({ length: 9 }, () => step("tail server.js", "same text"));
+      const aborts = serve(() => [step("ls", "a"), ...same, step("git diff", "b"), same[0]]);
+
+      const run = expect(runOpenCodeApi(createRunInput())).rejects.toThrow(/repeated the same/i);
+      await vi.advanceTimersByTimeAsync(11 * MINUTE);
+      await run;
+      expect(aborts).toHaveLength(1);
+    });
+
+    it.each([
+      [
+        "the output changes",
+        () => Array.from({ length: 12 }, (_, i) => step("npm test", `run ${i}`)),
+      ],
+      [
+        "the calls differ",
+        () => Array.from({ length: 12 }, (_, i) => step(`cat file-${i}`, "same text")),
+      ],
+      ["there are few steps", () => Array.from({ length: 7 }, () => step("ls", "a"))],
+      ["the check itself fails", () => ({ unexpected: true }) as unknown as unknown[]],
+    ])("lets the run finish when %s", async (_label, steps) => {
+      const aborts = serve(steps);
+
+      const run = runOpenCodeApi(createRunInput());
+      await vi.advanceTimersByTimeAsync(11 * MINUTE);
+      expect((await run).outputText).toBe("finished");
+      expect(aborts).toHaveLength(0);
+    });
+
+    it("stops looking once the run is over", async () => {
+      serve(() => []);
+      const run = runOpenCodeApi(createRunInput());
+      await vi.advanceTimersByTimeAsync(11 * MINUTE);
+      await run;
+      const calls = fetchMock.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10 * MINUTE);
+      expect(fetchMock).toHaveBeenCalledTimes(calls);
+    });
+  });
+
   describe("when the prompt starts with a skill command", () => {
     const session = () =>
       jsonResponse({ id: "session-1", time: { created: 1710000000, updated: 1710000001 } });

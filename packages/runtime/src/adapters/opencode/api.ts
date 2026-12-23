@@ -303,6 +303,90 @@ function canContinueAfter(messageError: string, category: string): boolean {
   return !messageError.startsWith("MessageAbortedError") && !FINAL_ERROR_CATEGORIES.has(category);
 }
 
+// Under load the gateway shortens old tool outputs. The model then forgets what it has read and may
+// ask for the same thing until the stage times out. A fresh session gets out of that, waiting does not.
+const REPEAT_CHECK_INTERVAL_MS = 60_000;
+const REPEAT_WINDOW = 12;
+const REPEAT_LIMIT = 8;
+
+/** The tool call that fills most of the recent steps with identical input and output, if any. */
+function findRepeatedToolCall(messages: unknown): string | null {
+  const calls = (Array.isArray(messages) ? messages : [])
+    .flatMap((message) => {
+      const parts = asRecord(message).parts;
+      return Array.isArray(parts) ? parts.map(asRecord) : [];
+    })
+    .filter((part) => part.type === "tool" && asRecord(part.state).status === "completed")
+    .slice(-REPEAT_WINDOW);
+  const counts = new Map<string, number>();
+  for (const call of calls) {
+    const state = asRecord(call.state);
+    const key = JSON.stringify([call.tool, state.input, state.output]);
+    const count = (counts.get(key) ?? 0) + 1;
+    if (count >= REPEAT_LIMIT) return readString(call.tool) ?? "unknown";
+    counts.set(key, count);
+  }
+  return null;
+}
+
+/** Runs `work` and aborts the session when the model only repeats itself. */
+async function abortWhenRepeating<T>(
+  input: RuntimeRunInput,
+  sessionId: string,
+  logger: OpenCodeApiLogger | undefined,
+  work: () => Promise<T>,
+): Promise<T> {
+  const sessionPath = `/session/${encodeURIComponent(sessionId)}`;
+  let repeatedTool: string | null = null;
+  let checking = false;
+
+  const check = async () => {
+    if (checking || repeatedTool) return;
+    checking = true;
+    try {
+      const messages = await requestJson<unknown>(input, {
+        method: "GET",
+        path: `${sessionPath}/message?limit=${REPEAT_WINDOW * 2}`,
+        timeoutMs: 30_000,
+      });
+      const tool = findRepeatedToolCall(messages);
+      if (!tool) return;
+      // Set before the request: the aborted run may answer before the abort call does.
+      repeatedTool = tool;
+      logger?.warn?.({ sessionId, tool }, "OpenCode model repeats the same call, aborting the run");
+      await requestJson<unknown>(input, {
+        method: "POST",
+        path: `${sessionPath}/abort`,
+        timeoutMs: 30_000,
+      });
+    } catch (error) {
+      repeatedTool = null;
+      // The check is only a safety net: the run goes on and the next check tries again.
+      logger?.warn?.(
+        { sessionId, error: error instanceof Error ? error.message : String(error) },
+        "OpenCode run could not be checked for repeated calls",
+      );
+    } finally {
+      checking = false;
+    }
+  };
+
+  const timer = setInterval(() => void check(), REPEAT_CHECK_INTERVAL_MS);
+  try {
+    const result = await work();
+    if (repeatedTool) throw repeatedCallError(repeatedTool);
+    return result;
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+function repeatedCallError(tool: string): OpenCodeRuntimeAdapterError {
+  return classifyOpenCodeRuntimeError(
+    new Error(`The model repeated the same ${tool} call without progress; the run was aborted`),
+  );
+}
+
 async function parseJsonResponse<T>(response: Response): Promise<T> {
   const text = await response.text();
   if (text.trim().length === 0) {
@@ -522,14 +606,16 @@ export async function runOpenCodeApi(
   }
 
   const postMessage = (messageBody: Record<string, unknown>) =>
-    requestJson<{ info?: unknown; parts?: unknown[] }>(input, {
-      method: "POST",
-      path: `/session/${encodeURIComponent(activeSession.id)}/message`,
-      body: messageBody,
-      longRunning: true,
-      logger,
-      logMessage: "Posting OpenCode session message",
-    });
+    abortWhenRepeating(input, activeSession.id, logger, () =>
+      requestJson<{ info?: unknown; parts?: unknown[] }>(input, {
+        method: "POST",
+        path: `/session/${encodeURIComponent(activeSession.id)}/message`,
+        body: messageBody,
+        longRunning: true,
+        logger,
+        logMessage: "Posting OpenCode session message",
+      }),
+    );
 
   let messagePayload = await postMessage(body);
 
