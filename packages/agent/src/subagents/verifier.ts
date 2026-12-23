@@ -61,7 +61,7 @@ function extractVerifyGateResult(
 ): VerifyGateResult | null {
   let fence: RegExpMatchArray | null;
   if (remediationEnabled) {
-    const opening = [...resultText.matchAll(/^```aif-gate-result[ \t]*\r?\n/gm)].at(-1);
+    const opening = [...resultText.matchAll(/```aif-gate-result[ \t]*\r?\n/g)].at(-1);
     fence = opening
       ? resultText.slice(opening.index + opening[0].length).match(/^([\s\S]*?)^```[ \t]*\r?$/m)
       : null;

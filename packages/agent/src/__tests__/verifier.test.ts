@@ -361,6 +361,23 @@ describe("runVerifier", () => {
     expect(executeSubagentQueryMock).toHaveBeenCalledTimes(3);
   });
 
+  it("reads a verdict that follows the text without a line break", async () => {
+    // A failed verdict that cannot be read is asked for again until one happens to pass.
+    executeSubagentQueryMock
+      .mockResolvedValueOnce({
+        resultText: `Two suites fail.${blockingReport.trimStart().replace("Verification failed\n\n", "")}`,
+      })
+      .mockResolvedValueOnce({ resultText: "Fixed" })
+      .mockResolvedValueOnce({ resultText: passingReport });
+    await runVerifier("task-loop", "/tmp/verifier-test");
+    const calls = executeSubagentQueryMock.mock.calls.map(([call]) => call);
+    expect(calls.map((call) => call.fallbackSlashCommand)).toEqual([
+      "/aif-verify",
+      "/aif-fix",
+      "/aif-verify",
+    ]);
+  });
+
   it("accepts a final gate with CRLF line endings", async () => {
     executeSubagentQueryMock.mockResolvedValueOnce({
       resultText: passingReport.replaceAll("\n", "\r\n"),
