@@ -3,7 +3,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { restoreWorkingTree, takeWorkingTreeSnapshot } from "../workingTreeSnapshot.js";
+import {
+  createVerificationCopy,
+  removeVerificationCopy,
+  restoreWorkingTree,
+  takeWorkingTreeSnapshot,
+} from "../workingTreeSnapshot.js";
 
 let root: string;
 const git = (...args: string[]) =>
@@ -41,6 +46,37 @@ describe("workingTreeSnapshot", () => {
     expect(read("new.txt")).toBe("untracked work");
     expect(existsSync(join(root, "extra.txt"))).toBe(false);
     expect(read("ignored.txt")).toBe("kept");
+    expect(git("status", "--porcelain")).toBe(status);
+  });
+
+  it("copies exactly the project files, including uncommitted work, to another folder", () => {
+    write("gone.txt", "x");
+    git("add", "gone.txt");
+    git("commit", "-q", "-m", "second", "gone.txt");
+    rmSync(join(root, "gone.txt"));
+    write("ignored.txt", "installed or built here");
+    const status = git("status", "--porcelain");
+    const snapshot = takeWorkingTreeSnapshot(root)!;
+
+    const copy = createVerificationCopy(root, snapshot);
+
+    try {
+      const inCopy = (...args: string[]) =>
+        execFileSync("git", args, { cwd: copy, encoding: "utf8" }).trim();
+      expect(copy).not.toBe(root);
+      expect(readFileSync(join(copy, "a.txt"), "utf8")).toBe("work in progress");
+      expect(readFileSync(join(copy, "new.txt"), "utf8")).toBe("untracked work");
+      expect(existsSync(join(copy, "gone.txt"))).toBe(false);
+      expect(existsSync(join(copy, "ignored.txt"))).toBe(false);
+      expect(inCopy("rev-parse", "HEAD")).toBe(git("rev-parse", "HEAD"));
+      expect(inCopy("status", "--porcelain")).toBe(status);
+      expect(inCopy("remote")).toBe("");
+      writeFileSync(join(copy, "a.txt"), "tampered");
+      expect(read("a.txt")).toBe("work in progress");
+    } finally {
+      removeVerificationCopy(copy);
+    }
+    expect(existsSync(copy)).toBe(false);
     expect(git("status", "--porcelain")).toBe(status);
   });
 

@@ -10,6 +10,8 @@ const assertCurrentBranchMock = vi.fn();
 const restorePersistedBranchMock = vi.fn();
 const getCurrentBranchMock = vi.fn();
 const restoreWorkingTreeMock = vi.fn((): string[] => []);
+const takeSnapshotMock = vi.fn((): unknown => null);
+const removeCopyMock = vi.fn();
 
 vi.mock("@aif/shared/server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@aif/shared/server")>();
@@ -34,7 +36,9 @@ vi.mock("../gitBranch.js", () => ({
 }));
 
 vi.mock("../workingTreeSnapshot.js", () => ({
-  takeWorkingTreeSnapshot: () => null,
+  takeWorkingTreeSnapshot: takeSnapshotMock,
+  createVerificationCopy: () => "/tmp/copy-of-project",
+  removeVerificationCopy: removeCopyMock,
   restoreWorkingTree: restoreWorkingTreeMock,
 }));
 
@@ -72,6 +76,8 @@ describe("runVerifier", () => {
     restorePersistedBranchMock.mockReset();
     getCurrentBranchMock.mockReset();
     restoreWorkingTreeMock.mockReset().mockReturnValue([]);
+    takeSnapshotMock.mockReset().mockReturnValue(null);
+    removeCopyMock.mockReset();
 
     testDb.current
       .insert(projects)
@@ -167,11 +173,40 @@ describe("runVerifier", () => {
     expect(second.workflowSpec.promptInput.prompt).toBe(second.prompt);
   });
 
+  it("verifies in a fresh copy but fixes in the project, with project paths in the report", async () => {
+    takeSnapshotMock.mockReturnValue({ head: "h", tree: "t" });
+    executeSubagentQueryMock
+      .mockResolvedValueOnce({
+        resultText: `Seen in /tmp/copy-of-project/app.js${blockingReport}`,
+      })
+      .mockResolvedValueOnce({ resultText: "Fixed" })
+      .mockResolvedValueOnce({ resultText: passingReport });
+    await runVerifier("task-loop", "/tmp/verifier-test");
+    const calls = executeSubagentQueryMock.mock.calls.map(([call]) => call);
+    expect(calls.map((call) => call.projectRoot)).toEqual([
+      "/tmp/copy-of-project",
+      "/tmp/verifier-test",
+      "/tmp/copy-of-project",
+    ]);
+    expect(calls[0].prompt).toContain("Your working directory is /tmp/copy-of-project");
+    expect(calls[0].prompt).not.toContain("/tmp/verifier-test");
+    expect(savedReview()).toContain("Seen in /tmp/verifier-test/app.js");
+    expect(removeCopyMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("removes the copy when the verification fails", async () => {
+    takeSnapshotMock.mockReturnValue({ head: "h", tree: "t" });
+    executeSubagentQueryMock.mockRejectedValue(new Error("Runtime unavailable"));
+    await expect(runVerifier("task-loop", "/tmp/verifier-test")).rejects.toThrow();
+    expect(removeCopyMock).toHaveBeenCalledWith("/tmp/copy-of-project");
+  });
+
   it("asks for a check in a fresh copy and of what the browser really gets", async () => {
     executeSubagentQueryMock.mockResolvedValue({ resultText: passingReport });
     await runVerifier("task-loop", "/tmp/verifier-test");
     const { prompt } = executeSubagentQueryMock.mock.calls[0][0];
-    expect(prompt).toContain("fresh copy of the project in another folder");
+    expect(prompt).toContain("fresh copy of the project");
+    expect(prompt).toContain("usable there");
     expect(prompt).toContain("every script and style sheet it refers to");
   });
 

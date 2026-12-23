@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export interface WorkingTreeSnapshot {
   head: string;
@@ -47,6 +47,39 @@ export function takeWorkingTreeSnapshot(projectRoot: string): WorkingTreeSnapsho
     git("add", "-A");
     return { head, tree: git("write-tree") };
   });
+}
+
+/**
+ * Copies the recorded project files next to the project, with history but without ignored files
+ * (installed packages, build output, runtime data). What only works in the original folder, or
+ * only with leftovers of the build, fails there.
+ */
+export function createVerificationCopy(projectRoot: string, snapshot: WorkingTreeSnapshot): string {
+  // Beside the project, because the runtime and its containers only see that folder tree.
+  const copy = mkdtempSync(join(dirname(projectRoot), `.verify-${basename(projectRoot)}-`));
+  try {
+    execFileSync("git", ["clone", "-q", "--no-checkout", projectRoot, copy], { stdio: "pipe" });
+    execFileSync("git", ["remote", "remove", "origin"], { cwd: copy, stdio: "pipe" });
+    withTemporaryIndex(projectRoot, (git) => {
+      git("read-tree", snapshot.tree);
+      return git("checkout-index", "-a", `--prefix=${copy}/`);
+    });
+    execFileSync("git", ["reset", "-q", "--mixed"], { cwd: copy, stdio: "pipe" });
+    return copy;
+  } catch (err) {
+    removeVerificationCopy(copy);
+    throw err;
+  }
+}
+
+/** Returns false when files of a container's own user could not be deleted. */
+export function removeVerificationCopy(copy: string): boolean {
+  try {
+    rmSync(copy, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

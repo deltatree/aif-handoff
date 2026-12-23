@@ -5,7 +5,12 @@ import { assertCurrentBranch, getCurrentBranch, restorePersistedBranch } from ".
 import { logActivity } from "../hooks.js";
 import { StageManualBlockError } from "../stageErrorHandler.js";
 import { executeSubagentQuery } from "../subagentQuery.js";
-import { restoreWorkingTree, takeWorkingTreeSnapshot } from "../workingTreeSnapshot.js";
+import {
+  createVerificationCopy,
+  removeVerificationCopy,
+  restoreWorkingTree,
+  takeWorkingTreeSnapshot,
+} from "../workingTreeSnapshot.js";
 
 const log = logger("verifier");
 
@@ -24,7 +29,8 @@ Do not change any project file, do not commit, do not repair anything: report it
 Check every requirement of the task one by one. Prove each with a command you ran and its output, or with file and line. Do not trust check marks in a plan or statements of the implementer.
 A requirement you could not check is not proven. Say what stopped you.
 If the project is a program that can run, build it and start it the way its users do, and use the parts this task touches. Passing tests alone do not prove that it runs.
-Do this in a fresh copy of the project in another folder, without installed dependencies, build output or runtime data, and follow only what the project itself documents or defines. What works only in the original folder is a defect.
+You work in a fresh copy of the project, without installed dependencies, build output or runtime data. Follow only what the project itself documents or defines to install, build and start it. What does not work here is a defect, even if an earlier task caused it.
+If the project has a user interface, what the task adds must be usable there. An interface for programs alone is not enough.
 If it serves a web page, fetch the start page and every script and style sheet it refers to. A browser must be able to run exactly what it gets: source files that still need a build step are a defect.
 Report every defect you can find in this one report. Do not stop at the first one: the number of repair rounds is limited.
 Uncommitted files are expected: the work is committed after your verdict. Never report them as a defect.
@@ -181,15 +187,20 @@ Task description: ${task.description}`;
     let resultText: string;
     let changedFiles: string[] = [];
     verdictAttempts++;
-    const attemptPrompt: string = unusableReason
-      ? `${prompt}\n\nThe previous verdict did not count: ${unusableReason}. Verify again yourself and avoid this.`
-      : prompt;
-    unusableReason = null;
     const snapshot = remediationEnabled ? takeWorkingTreeSnapshot(projectRoot) : null;
+    const copy = snapshot ? createVerificationCopy(projectRoot, snapshot) : null;
+    const checkRoot = copy ?? projectRoot;
+    const copySnapshot = copy ? takeWorkingTreeSnapshot(copy) : null;
+    const attemptPrompt = (
+      unusableReason
+        ? `${prompt}\n\nThe previous verdict did not count: ${unusableReason}. Verify again yourself and avoid this.`
+        : prompt
+    ).replaceAll(projectRoot, checkRoot);
+    unusableReason = null;
     try {
       ({ resultText } = await executeSubagentQuery({
         taskId,
-        projectRoot,
+        projectRoot: checkRoot,
         agentName: "aif-verify",
         prompt: attemptPrompt,
         profileMode: "review",
@@ -202,7 +213,7 @@ Task description: ${task.description}`;
           fallbackStrategy: "slash_command",
           executionMode: "standard",
           sessionReusePolicy: "new_session",
-          systemPromptAppend: verifierInstructions,
+          systemPromptAppend: verifierInstructions.replaceAll(projectRoot, checkRoot),
         }),
         workflowKind: "verifier",
         fallbackSlashCommand: verifySlashCommand,
@@ -213,7 +224,12 @@ Task description: ${task.description}`;
     } finally {
       // Also after a failure: the verifier leaves no trace, so the stage can simply be retried.
       if (remediationEnabled) changedFiles = restoreWorkingTree(projectRoot, snapshot);
+      if (copy) {
+        changedFiles = [...new Set([...changedFiles, ...restoreWorkingTree(copy, copySnapshot)])];
+        if (!removeVerificationCopy(copy)) log.warn({ taskId, copy }, "Copy not fully removed");
+      }
     }
+    if (copy) resultText = resultText.replaceAll(copy, projectRoot);
     if (!remediationEnabled && expectedBranch) {
       assertCurrentBranch(projectRoot, expectedBranch);
     }
