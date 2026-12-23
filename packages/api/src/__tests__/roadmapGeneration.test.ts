@@ -200,6 +200,67 @@ describe("roadmapGeneration", () => {
       });
       expect(result.content).toContain("e-commerce");
     });
+
+    it("should ask again when the agent answers with a question instead of a roadmap", async () => {
+      const { projectId } = createProjectWithDescription("# My App");
+      const question =
+        "Can you please grant me the permission to create and save the file **ROADMAP.md** in the project folder? Please confirm so that I can continue.";
+      mockRunApiRuntimeOneShot
+        .mockResolvedValueOnce({ result: { outputText: question }, context: {} })
+        .mockResolvedValueOnce({
+          result: { outputText: "# Project Roadmap\n\n## Milestones\n\n- [ ] **Setup** — init\n" },
+          context: {},
+        });
+
+      const result = await generateRoadmapFile({ projectId });
+
+      expect(mockRunApiRuntimeOneShot).toHaveBeenCalledTimes(2);
+      expect(result.content).toContain("**Setup**");
+      expect(result.content).not.toContain("permission");
+    });
+
+    it("should fail without writing a file when no answer contains milestones", async () => {
+      const { projectId, tmpDir } = createProjectWithDescription("# My App");
+      mockRunApiRuntimeOneShot.mockResolvedValue({
+        result: { outputText: "May I write the file?" },
+        context: {},
+      });
+
+      await expect(generateRoadmapFile({ projectId })).rejects.toMatchObject({
+        code: "INVALID_ROADMAP",
+      });
+      expect(mockRunApiRuntimeOneShot).toHaveBeenCalledTimes(3);
+      const { existsSync } = await import("node:fs");
+      expect(existsSync(join(tmpDir, ".ai-factory", "ROADMAP.md"))).toBe(false);
+    });
+
+    it("should keep the roadmap the agent wrote itself", async () => {
+      const { projectId, tmpDir } = createProjectWithDescription("# My App");
+      const written = `# Project Roadmap\n\n## Milestones\n\n- [ ] **Setup** — ${"x".repeat(100)}`;
+      mockRunApiRuntimeOneShot.mockImplementation(async () => {
+        writeFileSync(join(tmpDir, ".ai-factory", "ROADMAP.md"), written);
+        return { result: { outputText: "Done, the roadmap is saved." }, context: {} };
+      });
+
+      const result = await generateRoadmapFile({ projectId });
+
+      expect(result.content).toBe(written);
+      expect(mockRunApiRuntimeOneShot).toHaveBeenCalledTimes(1);
+    });
+
+    it("should tell the agent that nobody can grant permissions or answer", async () => {
+      const { projectId } = createProjectWithDescription("# My App");
+      mockRunApiRuntimeOneShot.mockResolvedValue({
+        result: { outputText: "- [ ] **Setup** — init" },
+        context: {},
+      });
+
+      await generateRoadmapFile({ projectId });
+
+      const call = mockRunApiRuntimeOneShot.mock.calls[0][0];
+      expect(call.systemPromptAppend).toContain("Do not ask");
+      expect(call.prompt).not.toContain("Generate a ROADMAP.md file");
+    });
   });
 
   describe("generateRoadmapTasks", () => {

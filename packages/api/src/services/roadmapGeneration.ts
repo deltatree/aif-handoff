@@ -71,6 +71,12 @@ function extractRoadmapContent(raw: string): string {
   return fenceMatch ? fenceMatch[1].trim() : raw.trim();
 }
 
+const ROADMAP_ATTEMPTS = 3;
+
+function hasMilestones(text: string): boolean {
+  return /^\s*[-*] \[[ xX]\] \S/m.test(text);
+}
+
 export async function generateRoadmapFile(
   input: GenerateRoadmapFileInput,
 ): Promise<GenerateRoadmapFileResult> {
@@ -112,48 +118,60 @@ export async function generateRoadmapFile(
     architecture,
     vision: vision ?? null,
   });
-  let rawResult = "";
-  try {
-    const { result } = await runApiRuntimeOneShot({
-      projectId,
-      projectRoot: project.rootPath,
-      prompt: basePrompt,
-      workflowKind: "roadmap-generate",
-      systemPromptAppend:
-        "Do not spawn subagents. Reply directly with the ROADMAP.md content in markdown format. No JSON, no code fences around the entire output.",
-      usageContext: { source: UsageSource.ROADMAP_GENERATE },
-    });
-    rawResult = (result.outputText ?? "").trim();
-  } catch (err) {
-    log.error({ err, projectId }, "Agent SDK roadmap generation error");
-    throw new RoadmapGenerationError(
-      "AGENT_UNAVAILABLE",
-      `Agent SDK unavailable: ${err instanceof Error ? err.message : String(err)}`,
+  const cfg = getProjectConfig(project.rootPath);
+  const roadmapPath = join(project.rootPath, cfg.paths.roadmap);
+
+  // Models sometimes answer with a question ("may I write the file?") or a closing
+  // remark. Nobody reads that answer, so only text with milestones counts as a roadmap.
+  let content: string | null = null;
+  let lastAnswer = "";
+  for (let attempt = 1; content === null && attempt <= ROADMAP_ATTEMPTS; attempt++) {
+    try {
+      const { result } = await runApiRuntimeOneShot({
+        projectId,
+        projectRoot: project.rootPath,
+        prompt: basePrompt,
+        workflowKind: "roadmap-generate",
+        systemPromptAppend:
+          "Do not spawn subagents. Reply directly with the ROADMAP.md content in markdown format. No JSON, no code fences around the entire output. Your reply is saved as the file; you do not need to write it or get permission. Do not ask questions: nobody can answer. Decide open points yourself.",
+        usageContext: { source: UsageSource.ROADMAP_GENERATE },
+      });
+      lastAnswer = (result.outputText ?? "").trim();
+    } catch (err) {
+      log.error({ err, projectId }, "Agent SDK roadmap generation error");
+      throw new RoadmapGenerationError(
+        "AGENT_UNAVAILABLE",
+        `Agent SDK unavailable: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    // The agent may have written the file via tools (CLI mode), so check the file first.
+    const fileContent = existsSync(roadmapPath) ? readFileSync(roadmapPath, "utf8").trim() : "";
+    if (fileContent.length > 100 && hasMilestones(fileContent)) {
+      content = fileContent;
+      log.info({ projectId, roadmapPath, source: "file" }, "Using roadmap file written by agent");
+      break;
+    }
+    const answer = extractRoadmapContent(lastAnswer);
+    if (hasMilestones(answer)) {
+      content = answer;
+      mkdirSync(dirname(roadmapPath), { recursive: true });
+      writeFileSync(roadmapPath, content, "utf8");
+      break;
+    }
+    log.warn(
+      { projectId, attempt, answer: lastAnswer.slice(0, 300) },
+      "Agent answer contains no milestones",
     );
   }
 
-  // Write ROADMAP.md — agent may have already written the file via tools (CLI mode),
-  // so check the file first before falling back to outputText.
-  const cfg = getProjectConfig(project.rootPath);
-  const roadmapPath = join(project.rootPath, cfg.paths.roadmap);
-  mkdirSync(dirname(roadmapPath), { recursive: true });
-
-  let content: string;
-  if (existsSync(roadmapPath)) {
-    const fileContent = readFileSync(roadmapPath, "utf8").trim();
-    // Verify agent wrote a real roadmap, not just a stub
-    if (fileContent.length > 100 && (fileContent.includes("- [") || fileContent.includes("##"))) {
-      content = fileContent;
-      log.info({ projectId, roadmapPath, source: "file" }, "Using roadmap file written by agent");
-    } else {
-      content = extractRoadmapContent(rawResult);
-      writeFileSync(roadmapPath, content, "utf8");
-    }
-  } else if (rawResult) {
-    content = extractRoadmapContent(rawResult);
-    writeFileSync(roadmapPath, content, "utf8");
-  } else {
-    throw new RoadmapGenerationError("EMPTY_RESPONSE", "Agent returned empty roadmap");
+  if (content === null) {
+    throw lastAnswer
+      ? new RoadmapGenerationError(
+          "INVALID_ROADMAP",
+          `Agent answered ${ROADMAP_ATTEMPTS} times without milestones: ${lastAnswer.slice(0, 200)}`,
+        )
+      : new RoadmapGenerationError("EMPTY_RESPONSE", "Agent returned empty roadmap");
   }
 
   log.info({ projectId, roadmapPath, contentLength: content.length }, "Roadmap file generated");
@@ -182,7 +200,7 @@ function buildRoadmapGenerationPrompt(ctx: {
 
 ${sections.join("\n\n")}
 
-Generate a ROADMAP.md file with the following format:
+Reply with the full content of ROADMAP.md in the following format:
 
 # Project Roadmap
 
