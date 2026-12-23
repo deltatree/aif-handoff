@@ -153,6 +153,26 @@ describe("runVerifier", () => {
     expect(prompt).toContain('"command": "/aif-fix"');
   });
 
+  it("asks for all defects at once and for a running program, not for commits", async () => {
+    executeSubagentQueryMock.mockResolvedValue({ resultText: passingReport });
+    await runVerifier("task-loop", "/tmp/verifier-test");
+    const { prompt } = executeSubagentQueryMock.mock.calls[0][0];
+    expect(prompt).toContain("Report every defect you can find in this one report");
+    expect(prompt).toContain("build it and start it");
+    expect(prompt).toContain("Uncommitted files are expected");
+  });
+
+  it("tells the fixer to prove that everything still runs and not to commit", async () => {
+    executeSubagentQueryMock
+      .mockResolvedValueOnce({ resultText: blockingReport })
+      .mockResolvedValueOnce({ resultText: "Fixed" })
+      .mockResolvedValueOnce({ resultText: passingReport });
+    await runVerifier("task-loop", "/tmp/verifier-test");
+    const { prompt } = executeSubagentQueryMock.mock.calls[1][0];
+    expect(prompt).toContain("run all tests, build it and start it");
+    expect(prompt).toContain("Do not commit");
+  });
+
   it("verifies again when the verdict is missing, and blocks when it stays missing", async () => {
     executeSubagentQueryMock
       .mockResolvedValueOnce({ resultText: "Work completed" })

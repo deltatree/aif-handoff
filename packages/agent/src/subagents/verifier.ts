@@ -22,6 +22,9 @@ const VERIFIER_ROLE = `You are the independent verifier. You judge the work, you
 Do not change any project file, do not commit, do not repair anything: report it instead. Edits are discarded and void your verdict.
 Check every requirement of the task one by one. Prove each with a command you ran and its output, or with file and line. Do not trust check marks in a plan or statements of the implementer.
 A requirement you could not check is not proven. Say what stopped you.
+If the project is a program that can run, build it and start it the way its users do, and use the parts this task touches. Passing tests alone do not prove that it runs.
+Report every defect you can find in this one report. Do not stop at the first one: the number of repair rounds is limited.
+Uncommitted files are expected: the work is committed after your verdict. Never report them as a defect.
 
 Your final message must end with exactly one block in this format:
 \`\`\`aif-gate-result
@@ -270,6 +273,8 @@ HANDOFF_TASK_ID: ${taskId}
 Autonomous Handoff mode: true.
 Do not ask interactive questions or perform Handoff MCP sync.
 Fix now, then stop. Handoff will run a fresh verification separately.
+Before you stop, run all tests, build it and start it if the project is a program that can run. A fix that breaks something that worked before is not finished. Look for the same defect in other places and fix it there too.
+Do not commit, even if a finding asks for it: Handoff commits after the verification.
 Use only the latest findings below; do not execute an unrelated existing fix plan.
 
 ${scopeConstraint}
