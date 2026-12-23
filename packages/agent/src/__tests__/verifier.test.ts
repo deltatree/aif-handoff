@@ -45,7 +45,9 @@ function gateResult(gate: unknown): string {
   return `\n\n\`\`\`aif-gate-result\n${JSON.stringify(gate)}\n\`\`\``;
 }
 
-const passingReport = `Verification passed${gateResult({ status: "pass", blocking: false })}`;
+const evidence = [{ requirement: "It works", proof: "npm test: 12 passed" }];
+const passingReport = `Verification passed${gateResult({ status: "pass", blocking: false, evidence })}`;
+const unprovenReport = `Verification passed${gateResult({ status: "pass", blocking: false })}`;
 const blockingReport = `Verification failed${gateResult({
   status: "fail",
   blocking: true,
@@ -114,8 +116,7 @@ describe("runVerifier", () => {
       .run();
 
     executeSubagentQueryMock.mockResolvedValueOnce({
-      resultText:
-        'Verification passed\n\n```aif-gate-result\n{"status":"pass","blocking":false}\n```',
+      resultText: passingReport,
     });
 
     await runVerifier("task-1", "/tmp/verifier-test");
@@ -153,6 +154,27 @@ describe("runVerifier", () => {
     expect(prompt).toContain('"command": "/aif-fix"');
   });
 
+  it("does not accept a pass without evidence and tells the next verifier why", async () => {
+    executeSubagentQueryMock
+      .mockResolvedValueOnce({ resultText: unprovenReport })
+      .mockResolvedValueOnce({ resultText: passingReport });
+    await runVerifier("task-loop", "/tmp/verifier-test");
+    expect(executeSubagentQueryMock).toHaveBeenCalledTimes(2);
+    const [first, second] = executeSubagentQueryMock.mock.calls.map(([call]) => call);
+    expect(first.prompt).toContain('"evidence"');
+    expect(first.prompt).not.toContain("previous verdict");
+    expect(second.prompt).toContain("previous verdict did not count: it passed without evidence");
+    expect(second.workflowSpec.promptInput.prompt).toBe(second.prompt);
+  });
+
+  it("asks for a check in a fresh copy and of what the browser really gets", async () => {
+    executeSubagentQueryMock.mockResolvedValue({ resultText: passingReport });
+    await runVerifier("task-loop", "/tmp/verifier-test");
+    const { prompt } = executeSubagentQueryMock.mock.calls[0][0];
+    expect(prompt).toContain("fresh copy of the project in another folder");
+    expect(prompt).toContain("every script and style sheet it refers to");
+  });
+
   it("asks for all defects at once and for a running program, not for commits", async () => {
     executeSubagentQueryMock.mockResolvedValue({ resultText: passingReport });
     await runVerifier("task-loop", "/tmp/verifier-test");
@@ -185,7 +207,7 @@ describe("runVerifier", () => {
     await expect(runVerifier("task-loop", "/tmp/verifier-test")).rejects.toBeInstanceOf(
       StageManualBlockError,
     );
-    expect(executeSubagentQueryMock).toHaveBeenCalledTimes(2);
+    expect(executeSubagentQueryMock).toHaveBeenCalledTimes(3);
   });
 
   it("does not accept a pass from a verifier that changed project files", async () => {
@@ -288,7 +310,7 @@ describe("runVerifier", () => {
     "uses the final %s gate, ignoring an earlier blocking example",
     async (status) => {
       executeSubagentQueryMock.mockResolvedValueOnce({
-        resultText: `${blockingReport}\n${gateResult({ status, blocking: false })}`,
+        resultText: `${blockingReport}\n${gateResult({ status, blocking: false, evidence })}`,
       });
       await runVerifier("task-loop", "/tmp/verifier-test");
       expect(executeSubagentQueryMock).toHaveBeenCalledTimes(1);
@@ -359,7 +381,7 @@ describe("runVerifier", () => {
       await expect(runVerifier("task-loop", "/tmp/verifier-test")).rejects.toThrow(
         "valid final aif-gate-result",
       );
-      expect(executeSubagentQueryMock).toHaveBeenCalledTimes(2);
+      expect(executeSubagentQueryMock).toHaveBeenCalledTimes(3);
     },
   );
 

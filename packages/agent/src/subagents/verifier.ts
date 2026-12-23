@@ -13,6 +13,7 @@ interface VerifyGateResult {
   status?: "pass" | "warn" | "fail";
   blocking?: boolean;
   blockers?: unknown[];
+  evidence?: unknown[];
   suggestedCommand?: string;
 }
 
@@ -23,17 +24,21 @@ Do not change any project file, do not commit, do not repair anything: report it
 Check every requirement of the task one by one. Prove each with a command you ran and its output, or with file and line. Do not trust check marks in a plan or statements of the implementer.
 A requirement you could not check is not proven. Say what stopped you.
 If the project is a program that can run, build it and start it the way its users do, and use the parts this task touches. Passing tests alone do not prove that it runs.
+Do this in a fresh copy of the project in another folder, without installed dependencies, build output or runtime data, and follow only what the project itself documents or defines. What works only in the original folder is a defect.
+If it serves a web page, fetch the start page and every script and style sheet it refers to. A browser must be able to run exactly what it gets: source files that still need a build step are a defect.
 Report every defect you can find in this one report. Do not stop at the first one: the number of repair rounds is limited.
 Uncommitted files are expected: the work is committed after your verdict. Never report them as a defect.
 
 Your final message must end with exactly one block in this format:
 \`\`\`aif-gate-result
-{"schema_version": 1, "gate": "verify", "status": "fail", "blocking": true, "blockers": [{"id": "1", "summary": "what is wrong, how you saw it", "file": "path or null"}], "affected_files": ["path"], "suggested_next": {"command": "/aif-fix", "reason": "why"}}
+{"schema_version": 1, "gate": "verify", "status": "fail", "blocking": true, "evidence": [{"requirement": "one requirement of the task", "proof": "command and its real output, or file and line"}], "blockers": [{"id": "1", "summary": "what is wrong, how you saw it", "file": "path or null"}], "affected_files": ["path"], "suggested_next": {"command": "/aif-fix", "reason": "why"}}
 \`\`\`
-"status" is "pass" when every requirement is proven ("blocking": false, "blockers": [], "suggested_next": null), "warn" for notes that do not affect a requirement ("blocking": false), otherwise "fail" exactly as shown.`;
+"status" is "pass" when every requirement is proven ("blocking": false, "blockers": [], "suggested_next": null), "warn" for notes that do not affect a requirement ("blocking": false), otherwise "fail" exactly as shown. "pass" and "warn" count only with "evidence" for every requirement.`;
 
-// One extra verification when the verifier gave no usable verdict.
-const MAX_VERDICT_ATTEMPTS = 2;
+// Extra verifications when the verifier gave no usable verdict.
+const MAX_VERDICT_ATTEMPTS = 3;
+// From this attempt on, files changed during a check count as changed by the checks themselves.
+const CHANGED_BY_CHECKS_ATTEMPT = 2;
 
 // Fixes already spent on a task whose stage was interrupted by an outage. Without it every
 // outage would grant a full new set of fixes and a task could go round in circles.
@@ -77,6 +82,7 @@ function extractVerifyGateResult(
       status,
       blocking: typeof record.blocking === "boolean" ? record.blocking : undefined,
       blockers: Array.isArray(record.blockers) ? record.blockers : undefined,
+      evidence: Array.isArray(record.evidence) ? record.evidence : undefined,
       suggestedCommand:
         suggested &&
         typeof suggested === "object" &&
@@ -167,34 +173,37 @@ ${verifierInstructions}
 Task title: ${task.title}
 Task description: ${task.description}`;
 
-  const workflowSpec = createRuntimeWorkflowSpec({
-    workflowKind: "verifier",
-    prompt,
-    requiredCapabilities: [],
-    fallbackSlashCommand: verifySlashCommand,
-    fallbackStrategy: "slash_command",
-    executionMode: "standard",
-    sessionReusePolicy: "new_session",
-    systemPromptAppend: verifierInstructions,
-  });
-
   let verdictAttempts = 0;
+  let unusableReason: string | null = null;
   const alreadySpent = spentFixAttempts.get(taskId) ?? 0;
   spentFixAttempts.delete(taskId);
   for (let fixAttempts = alreadySpent; ; fixAttempts++) {
     let resultText: string;
     let changedFiles: string[] = [];
     verdictAttempts++;
+    const attemptPrompt: string = unusableReason
+      ? `${prompt}\n\nThe previous verdict did not count: ${unusableReason}. Verify again yourself and avoid this.`
+      : prompt;
+    unusableReason = null;
     const snapshot = remediationEnabled ? takeWorkingTreeSnapshot(projectRoot) : null;
     try {
       ({ resultText } = await executeSubagentQuery({
         taskId,
         projectRoot,
         agentName: "aif-verify",
-        prompt,
+        prompt: attemptPrompt,
         profileMode: "review",
         maxBudgetUsd: sidecarBudget,
-        workflowSpec,
+        workflowSpec: createRuntimeWorkflowSpec({
+          workflowKind: "verifier",
+          prompt: attemptPrompt,
+          requiredCapabilities: [],
+          fallbackSlashCommand: verifySlashCommand,
+          fallbackStrategy: "slash_command",
+          executionMode: "standard",
+          sessionReusePolicy: "new_session",
+          systemPromptAppend: verifierInstructions,
+        }),
         workflowKind: "verifier",
         fallbackSlashCommand: verifySlashCommand,
       }));
@@ -219,10 +228,15 @@ Task description: ${task.description}`;
     }
 
     let gate = extractVerifyGateResult(resultText, remediationEnabled);
+    if (!gate) unusableReason = "the final aif-gate-result block was missing or invalid";
     if (gate && changedFiles.length > 0 && gate.status !== "fail") {
       // The verdict describes the verifier's own version, not the implementer's. When it happens
       // again, the checks themselves write there (tests using the real data files): a defect to fix.
-      gate = verdictAttempts < MAX_VERDICT_ATTEMPTS ? null : changedByChecks(changedFiles);
+      unusableReason = `project files were changed during the check (${changedFiles.join(", ")})`;
+      gate = verdictAttempts < CHANGED_BY_CHECKS_ATTEMPT ? null : changedByChecks(changedFiles);
+    } else if (remediationEnabled && gate && gate.status !== "fail" && !gate.evidence?.length) {
+      unusableReason = "it passed without evidence";
+      gate = null;
     }
     log.debug(
       { taskId, fixAttempts, remediationEnabled, gateStatus: gate?.status ?? null },
@@ -265,6 +279,7 @@ Task description: ${task.description}`;
     }
 
     verdictAttempts = 0;
+    unusableReason = null;
     const fixSlashCommand = "/aif-fix";
     const fixPrompt = `${fixSlashCommand} Remediate the blocking verification findings for this task.
 
