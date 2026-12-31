@@ -391,6 +391,54 @@ function repeatedCallError(tool: string): OpenCodeRuntimeAdapterError {
   );
 }
 
+/**
+ * OpenCode may compact a session right after the final answer and then tells the model to continue
+ * "if you have next steps". The run then ends with a remark like "all done", and the real answer
+ * (a verdict, for example) is one step back. Returns such finished answers, oldest first.
+ */
+async function readAnswersBeforeAutoContinue(
+  input: RuntimeRunInput,
+  sessionId: string,
+  parentId: string,
+  logger?: OpenCodeApiLogger,
+): Promise<string[]> {
+  const answers: string[] = [];
+  try {
+    const payload = await requestJson<unknown>(input, {
+      method: "GET",
+      path: `/session/${encodeURIComponent(sessionId)}/message`,
+      timeoutMs: 30_000,
+    });
+    const messages = (Array.isArray(payload) ? payload : []).map((message) => {
+      const { info, parts } = asRecord(message);
+      return { info: asRecord(info), parts: Array.isArray(parts) ? parts : [] };
+    });
+    let askedBy: string | null = parentId;
+    while (askedBy) {
+      const index = messages.findIndex(({ info }) => info.id === askedBy);
+      const continued = messages[index]?.parts.some(
+        (part) => asRecord(asRecord(part).metadata).compaction_continue === true,
+      );
+      if (!continued) break;
+      const previous = messages
+        .slice(0, index)
+        .filter(({ info }) => info.role === "assistant" && info.summary !== true)
+        .at(-1);
+      // Any other reason to stop means the model was still working when the session was compacted.
+      if (previous?.info.finish !== "stop") break;
+      const text = extractTextFromParts(previous.parts);
+      if (text) answers.unshift(text);
+      askedBy = readString(previous.info.parentID);
+    }
+  } catch (error) {
+    logger?.warn?.(
+      { sessionId, error: error instanceof Error ? error.message : String(error) },
+      "OpenCode history could not be read, using the last answer only",
+    );
+  }
+  return answers;
+}
+
 async function parseJsonResponse<T>(response: Response): Promise<T> {
   const text = await response.text();
   if (text.trim().length === 0) {
@@ -649,7 +697,11 @@ export async function runOpenCodeApi(
   }
 
   const parts = Array.isArray(messagePayload.parts) ? messagePayload.parts : [];
-  const outputText = extractTextFromParts(parts);
+  const parentId = readString(asRecord(messagePayload.info).parentID);
+  const earlierAnswers = parentId
+    ? await readAnswersBeforeAutoContinue(input, activeSession.id, parentId, logger)
+    : [];
+  const outputText = [...earlierAnswers, extractTextFromParts(parts)].filter(Boolean).join("\n\n");
   const event: RuntimeEvent = {
     type: "stream:text",
     timestamp: new Date().toISOString(),

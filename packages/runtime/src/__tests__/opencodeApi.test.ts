@@ -177,6 +177,93 @@ describe("OpenCode API transport", () => {
     });
   });
 
+  describe("when OpenCode compacts the session after the answer", () => {
+    const VERDICT = "## Report\n\n```aif-gate-result\n{}\n```";
+    const session = () => jsonResponse({ id: "session-1" });
+    const last = (text: string, parentID = "continue-1") => ({
+      info: { id: "answer-2", role: "assistant", parentID, finish: "stop" },
+      parts: [{ type: "text", text }],
+    });
+    // Order and markers as OpenCode 1.19.6 stored them on 2026-12-31.
+    const history = (finish: string, final: unknown) => [
+      { info: { id: "user-1", role: "user" }, parts: [{ type: "text", text: "/aif-verify" }] },
+      {
+        info: { id: "answer-1", role: "assistant", parentID: "user-1", finish },
+        parts: [{ type: "text", text: VERDICT }],
+      },
+      { info: { id: "compact-1", role: "user" }, parts: [{ type: "compaction", auto: true }] },
+      {
+        info: {
+          id: "summary-1",
+          role: "assistant",
+          parentID: "compact-1",
+          summary: true,
+          finish: "stop",
+        },
+        parts: [{ type: "text", text: "## Objective" }],
+      },
+      {
+        info: { id: "continue-1", role: "user" },
+        parts: [
+          {
+            type: "text",
+            text: "Continue if you have next steps",
+            synthetic: true,
+            metadata: { compaction_continue: true },
+          },
+        ],
+      },
+      final,
+    ];
+
+    it("keeps the finished answer in front of the automatic continuation", async () => {
+      const final = last("Verification is done.");
+      fetchMock
+        .mockResolvedValueOnce(session())
+        .mockResolvedValueOnce(jsonResponse(final))
+        .mockResolvedValueOnce(jsonResponse(history("stop", final)));
+
+      const result = await runOpenCodeApi(createRunInput());
+
+      expect(result.outputText).toBe(`${VERDICT}\n\nVerification is done.`);
+    });
+
+    it("does not count an answer that was still in progress", async () => {
+      const final = last("Verification is done.");
+      fetchMock
+        .mockResolvedValueOnce(session())
+        .mockResolvedValueOnce(jsonResponse(final))
+        .mockResolvedValueOnce(jsonResponse(history("tool-calls", final)));
+
+      const result = await runOpenCodeApi(createRunInput());
+
+      expect(result.outputText).toBe("Verification is done.");
+    });
+
+    it("leaves a normal answer alone", async () => {
+      const final = last("finished", "user-1");
+      fetchMock
+        .mockResolvedValueOnce(session())
+        .mockResolvedValueOnce(jsonResponse(final))
+        .mockResolvedValueOnce(jsonResponse(history("stop", final).slice(0, 1).concat(final)));
+
+      const result = await runOpenCodeApi(createRunInput());
+
+      expect(result.outputText).toBe("finished");
+    });
+
+    it("still returns the last answer when the history cannot be read", async () => {
+      fetchMock
+        .mockResolvedValueOnce(session())
+        .mockResolvedValueOnce(jsonResponse(last("finished")))
+        .mockResolvedValueOnce(jsonResponse({ error: "gone" }, 500));
+
+      const result = await runOpenCodeApi(createRunInput());
+
+      expect(result.outputText).toBe("finished");
+    });
+  });
+
   describe("when the model repeats itself", () => {
     const MINUTE = 60_000;
     const step = (command: string, output: string) => ({
